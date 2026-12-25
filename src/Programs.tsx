@@ -14,11 +14,14 @@ import {
   type Exercise,
   uid,
   days,
-  fromKg,
+  loadFromKg,
   repTarget,
 } from "./model";
 import { change } from "./db";
-import { working } from "./logic";
+import { compatible, defaultMachine } from "./equipment";
+import { MachineVisual } from "./MachineVisual";
+import { localDay, formatDate } from "./model";
+import { working, pendingDates, nextProgram } from "./logic";
 import { Button, Card, Field, Heading, Modal, SectionTitle } from "./ui";
 export function ExerciseDetail({
   state: s,
@@ -94,7 +97,7 @@ export function ExerciseDetail({
           <div className="list-line" key={machine}>
             <span>{best.name}</span>
             <strong>
-              {fromKg(best.kg, s.profile.units)} {s.profile.units}
+              {loadFromKg(best.kg, s.profile.units)} {s.profile.units}
             </strong>
           </div>
         ))
@@ -146,7 +149,7 @@ export function ExerciseDetail({
                 {working(entry)
                   .map(
                     (set) =>
-                      `${fromKg(set.kg, s.profile.units)} ${s.profile.units} × ${set.reps}`,
+                      `${loadFromKg(set.kg, s.profile.units)} ${s.profile.units} × ${set.reps}`,
                   )
                   .join(" / ")}
               </span>
@@ -360,7 +363,10 @@ export function ProgramEditor({
               >
                 <option value="">Choose during workout</option>
                 {s.machines
-                  .filter((m) => !m.archived)
+                  .filter(
+                    (m) =>
+                      compatible(m, item.exerciseId) || m.id === item.machineId,
+                  )
                   .map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.name}
@@ -368,39 +374,45 @@ export function ProgramEditor({
                   ))}
               </select>
             </Field>
-            <div className="form-grid four">
-              {(["sets", "min", "max", "rest"] as const).map((key) => (
-                <Field
-                  key={key}
-                  label={
-                    {
-                      sets: "Sets",
-                      min: "Min reps",
-                      max: "Max reps",
-                      rest: "Rest (sec)",
-                    }[key]
-                  }
-                >
-                  <input
-                    required
-                    type="number"
-                    min={key === "rest" ? 0 : 1}
-                    max={key === "rest" ? 900 : key === "sets" ? 20 : 100}
-                    value={item[key]}
-                    onChange={(e) =>
-                      setP({
-                        ...p,
-                        items: p.items.map((x) =>
-                          x.id === item.id
-                            ? { ...x, [key]: Number(e.target.value) }
-                            : x,
-                        ),
-                      })
+            <details>
+              <summary>
+                {item.sets} × {repTarget(item.min, item.max)} · {item.rest}s
+                rest
+              </summary>
+              <div className="form-grid four">
+                {(["sets", "min", "max", "rest"] as const).map((key) => (
+                  <Field
+                    key={key}
+                    label={
+                      {
+                        sets: "Sets",
+                        min: "Min reps",
+                        max: "Max reps",
+                        rest: "Rest (sec)",
+                      }[key]
                     }
-                  />
-                </Field>
-              ))}
-            </div>
+                  >
+                    <input
+                      required
+                      type="number"
+                      min={key === "rest" ? 0 : 1}
+                      max={key === "rest" ? 900 : key === "sets" ? 20 : 100}
+                      value={item[key]}
+                      onChange={(e) =>
+                        setP({
+                          ...p,
+                          items: p.items.map((x) =>
+                            x.id === item.id
+                              ? { ...x, [key]: Number(e.target.value) }
+                              : x,
+                          ),
+                        })
+                      }
+                    />
+                  </Field>
+                ))}
+              </div>
+            </details>
           </div>
         ))}
         <div className="row">
@@ -427,11 +439,11 @@ export function ProgramEditor({
                   {
                     id: uid(),
                     exerciseId: add,
-                    machineId: "",
+                    machineId: defaultMachine(s, add),
                     sets: 4,
                     min: 10,
                     max: 10,
-                    rest: 90,
+                    rest: s.profile.rest,
                   },
                 ],
               })
@@ -454,12 +466,28 @@ export function Programs({
   start,
 }: {
   state: State;
-  start: (p: Program) => void;
+  start: (p: Program, date: string | null) => void;
 }) {
   const [editor, setEditor] = useState<Program | null | undefined>(),
     [exercise, setExercise] = useState<string | null>(null),
     [custom, setCustom] = useState(false),
     [search, setSearch] = useState("");
+  const [open, setOpen] = useState(nextProgram(s)?.program.id);
+  const [archived, setArchived] = useState("");
+  const archive = async (id: string, value: boolean) => {
+    await change((s) => {
+      const p = s.programs.find((p) => p.id === id)!;
+      p.archived = value;
+      const activeDays = [
+        ...new Set(
+          s.programs.filter((p) => !p.archived).flatMap((p) => p.days),
+        ),
+      ];
+      if (activeDays.length) s.profile.days = activeDays;
+    });
+    setArchived(value ? id : "");
+    if (!value) setOpen(id);
+  };
   const coverage: Record<string, number> = {};
   s.programs
     .filter((p) => !p.archived)
@@ -475,7 +503,7 @@ export function Programs({
   return (
     <>
       <Heading
-        title="Programs"
+        title="Plan"
         action={
           <Button variant="primary" onClick={() => setEditor(null)}>
             <Plus size={18} />
@@ -483,68 +511,124 @@ export function Programs({
           </Button>
         }
       />
-      <div className="program-grid">
+      <div className="week-plan">
+        {archived && (
+          <div className="row notice" role="status">
+            Program archived
+            <Button
+              variant="ghost"
+              onClick={() => void archive(archived, false)}
+            >
+              Undo
+            </Button>
+          </div>
+        )}
         {s.programs
           .filter((p) => !p.archived)
-          .map((p, i) => (
-            <Card key={p.id}>
-              <div className="row">
-                <span className="letter">{i < 3 ? "ABC"[i] : i + 1}</span>
-                <Button
-                  variant="icon ghost"
-                  aria-label={`Edit ${p.name}`}
-                  onClick={() => setEditor(p)}
-                >
-                  <Settings2 size={18} />
-                </Button>
-              </div>
-              <div className="eyebrow space-top">
-                {p.days.map((d) => days[d]).join(" · ") || "ON YOUR SCHEDULE"}
-              </div>
-              <h2>{p.name}</h2>
-              <p className="muted small">
-                {p.items.length} exercises ·{" "}
-                {p.items.reduce((n, i) => n + i.sets, 0)} working sets
-              </p>
-              {p.items.map((item) => (
-                <button
-                  className="program-exercise"
-                  key={item.id}
-                  onClick={() => setExercise(item.exerciseId)}
-                >
-                  <div>
-                    <strong>
-                      {s.exercises.find((e) => e.id === item.exerciseId)?.name}
-                    </strong>
+          .map((p) => {
+            const dates = pendingDates(s, p);
+            const today = localDay();
+            const missed = dates.filter((date) => date < today).at(-1);
+            const future = dates.find((date) => date >= today);
+            const uniform = p.items.every(
+              (x) => x.sets === 4 && x.min === 10 && x.max === 10,
+            );
+            return (
+              <Card key={p.id}>
+                <div className="row">
+                  <button
+                    className="program-toggle"
+                    aria-expanded={open === p.id}
+                    onClick={() => setOpen(open === p.id ? undefined : p.id)}
+                  >
+                    <strong>{p.name}</strong>
                     <small>
-                      {s.machines.find((m) => m.id === item.machineId)?.name ??
-                        "Choose equipment"}
+                      {p.days.map((d) => days[d].slice(0, 3)).join(" · ") ||
+                        "Any day"}{" "}
+                      · {p.items.length} exercises{uniform ? " · 4 × 10" : ""}
                     </small>
-                  </div>
-                  <span>
-                    {item.sets} × {repTarget(item.min, item.max)}
-                  </span>
-                </button>
-              ))}
-              <Button
-                variant="secondary full space-top"
-                onClick={() => start(p)}
-              >
-                <Play size={16} />
-                Start this session
-              </Button>
-              <Button
-                variant="ghost full"
-                onClick={() =>
-                  void change((s) => {
-                    s.programs.find((x) => x.id === p.id)!.archived = true;
-                  }).catch(() => {})
-                }
-              >
-                Archive program
-              </Button>
-            </Card>
-          ))}
+                  </button>
+                  <Button
+                    variant="icon ghost"
+                    aria-label={"Edit " + p.name}
+                    onClick={() => setEditor(p)}
+                  >
+                    <Settings2 size={19} />
+                  </Button>
+                </div>
+                {open === p.id && (
+                  <>
+                    {p.items.map((item) => {
+                      const ex = s.exercises.find(
+                        (e) => e.id === item.exerciseId,
+                      );
+                      const m = s.machines.find((m) => m.id === item.machineId);
+                      return (
+                        <button
+                          className="program-exercise"
+                          key={item.id}
+                          onClick={() => setExercise(item.exerciseId)}
+                        >
+                          <MachineVisual compact machine={m} />
+                          <div>
+                            <strong>{ex?.name}</strong>
+                            {ex?.name !== m?.name && (
+                              <small>{m?.name ?? "Choose equipment"}</small>
+                            )}
+                          </div>
+                          <span>
+                            {uniform
+                              ? item.rest + "s"
+                              : item.sets +
+                                " × " +
+                                repTarget(item.min, item.max)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {!s.active && (
+                      <>
+                        <Button
+                          variant="secondary full"
+                          onClick={() => start(p, future ?? null)}
+                        >
+                          <Play size={16} />
+                          {future && future !== today
+                            ? "Start early · " + formatDate(future)
+                            : "Start this session"}
+                        </Button>
+                        {missed && (
+                          <Button
+                            variant="ghost full"
+                            onClick={() => start(p, missed)}
+                          >
+                            Make up {formatDate(missed)}
+                          </Button>
+                        )}
+                      </>
+                    )}
+                    <details>
+                      <summary>More options</summary>
+                      {!s.active && future && (
+                        <Button
+                          variant="ghost full"
+                          onClick={() => start(p, null)}
+                        >
+                          Start extra workout
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost full"
+                        onClick={() => void archive(p.id, true)}
+                      >
+                        Archive program
+                      </Button>
+                    </details>
+                  </>
+                )}
+              </Card>
+            );
+          })}
       </div>
       <Card>
         <SectionTitle
@@ -617,11 +701,7 @@ export function Programs({
                 {p.name}
                 <Button
                   variant="ghost"
-                  onClick={() =>
-                    void change((s) => {
-                      s.programs.find((x) => x.id === p.id)!.archived = false;
-                    }).catch(() => {})
-                  }
+                  onClick={() => void archive(p.id, false)}
                 >
                   Restore
                 </Button>

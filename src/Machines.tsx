@@ -1,5 +1,12 @@
 import { useState, useEffect } from "react";
-import { Plus, Search, Star, Archive, Check } from "lucide-react";
+import {
+  Plus,
+  Search,
+  Star,
+  Archive,
+  Check,
+  SlidersHorizontal,
+} from "lucide-react";
 import {
   type State,
   type Machine,
@@ -33,27 +40,6 @@ export const setupLabels: Record<keyof Setup, string> = {
   resistance: "Resistance profile",
   notes: "Setup notes",
 };
-export function SetupFields({
-  value,
-  onChange,
-}: {
-  value: Setup;
-  onChange: (v: Setup) => void;
-}) {
-  return (
-    <div className="form-grid">
-      {Object.entries(setupLabels).map(([k, label]) => (
-        <Field key={k} label={label}>
-          <input
-            value={value[k as keyof Setup]}
-            onChange={(e) => onChange({ ...value, [k]: e.target.value })}
-            maxLength={k === "notes" ? 2000 : 100}
-          />
-        </Field>
-      ))}
-    </div>
-  );
-}
 function AddMachine({
   state: s,
   onClose,
@@ -118,67 +104,68 @@ function AddMachine({
             onChange={(e) => patch({ name: e.target.value })}
           />
         </Field>
-        <div className="form-grid">
-          <Field label="Gym area">
-            <input
-              value={m.area}
-              placeholder="Chest & shoulders"
-              onChange={(e) => patch({ area: e.target.value })}
-            />
-          </Field>
-          <Field label="Equipment type">
-            <select
-              value={m.type}
-              onChange={(e) => patch({ type: e.target.value })}
-            >
-              {[
-                "Machine",
-                "Cable",
-                "Free weights",
-                "Bodyweight",
-                "Cardio",
-                "Other",
-              ].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Brand">
-            <input
-              value={m.brand}
-              onChange={(e) => patch({ brand: e.target.value })}
-            />
-          </Field>
-          <Field label="Model">
-            <input
-              value={m.model}
-              onChange={(e) => patch({ model: e.target.value })}
-            />
-          </Field>
-          <Field label="Muscles (comma separated)">
-            <input
-              value={m.muscles.join(",")}
-              onChange={(e) => patch({ muscles: e.target.value.split(",") })}
-            />
-          </Field>
-          <Field label={`Smallest increase (${s.profile.units})`}>
-            <input
-              type="number"
-              required
-              min="0.1"
-              max="100"
-              step="0.1"
-              value={fromKg(m.incrementKg, s.profile.units)}
-              onChange={(e) =>
-                patch({
-                  incrementKg: toKg(Number(e.target.value), s.profile.units),
-                })
-              }
-            />
-          </Field>
-        </div>
-        <h3>Machine settings</h3>
-        <SetupFields value={m.setup} onChange={(setup) => patch({ setup })} />
+        <details>
+          <summary>More details</summary>
+          <div className="form-grid">
+            <Field label="Gym area">
+              <input
+                value={m.area}
+                placeholder="Chest & shoulders"
+                onChange={(e) => patch({ area: e.target.value })}
+              />
+            </Field>
+            <Field label="Equipment type">
+              <select
+                value={m.type}
+                onChange={(e) => patch({ type: e.target.value })}
+              >
+                {[
+                  "Machine",
+                  "Cable",
+                  "Free weights",
+                  "Bodyweight",
+                  "Cardio",
+                  "Other",
+                ].map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Brand">
+              <input
+                value={m.brand}
+                onChange={(e) => patch({ brand: e.target.value })}
+              />
+            </Field>
+            <Field label="Model">
+              <input
+                value={m.model}
+                onChange={(e) => patch({ model: e.target.value })}
+              />
+            </Field>
+            <Field label="Muscles (comma separated)">
+              <input
+                value={m.muscles.join(",")}
+                onChange={(e) => patch({ muscles: e.target.value.split(",") })}
+              />
+            </Field>
+            <Field label={`Smallest increase (${s.profile.units})`}>
+              <input
+                type="number"
+                required
+                min="0.1"
+                max="100"
+                step="0.1"
+                value={fromKg(m.incrementKg, s.profile.units)}
+                onChange={(e) =>
+                  patch({
+                    incrementKg: toKg(Number(e.target.value), s.profile.units),
+                  })
+                }
+              />
+            </Field>
+          </div>
+        </details>
         <Field label="Machine photo (optional)" hint="Maximum 1 MB.">
           <input
             type="file"
@@ -258,6 +245,13 @@ export function Machines({
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
+  const order = [...planned];
+  const rank = (id: string) =>
+    planned.has(id) ? order.indexOf(id) : order.length;
+  shown.sort(
+    (a, b) =>
+      rank(a.id) - rank(b.id) || Number(b.favorite) - Number(a.favorite),
+  );
   const grouping = s.profile.equipmentGroup;
   const groups = new Map<string, Machine[]>();
   for (const m of shown) {
@@ -283,22 +277,30 @@ export function Machines({
           </Button>
         }
       />
-      <div className="toolbar">
+      <div className="toolbar machine-tools">
         <div className="search">
           <Search size={18} />
           <input
             aria-label="Search machines"
-            placeholder="Search machines, muscles, or brands"
+            placeholder="Search machines"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
         <Button
-          variant="secondary"
+          variant="secondary icon"
+          aria-label="Filters & groups"
           aria-expanded={filters}
-          onClick={() => setFilters(!filters)}
+          onClick={() => {
+            if (filters) {
+              setArea("All areas");
+              if (!["All", "Next workout", "Favorites"].includes(filter))
+                setFilter("All");
+            }
+            setFilters(!filters);
+          }}
         >
-          Filters & groups
+          <SlidersHorizontal size={18} />
         </Button>
       </div>
       {filters && (
@@ -399,9 +401,7 @@ export function Machines({
                     >
                       <h3>{m.name}</h3>
                     </button>
-                    <p className="muted small">
-                      {m.area || "No area assigned"} · {m.type}
-                    </p>
+                    <p className="muted small">{m.area || m.type}</p>
                     <div className="tag-row">
                       {m.muscles.map((x, i) => (
                         <span className="muscle-tag" key={i}>
@@ -427,9 +427,7 @@ export function Machines({
                           </>
                         ) : m.archived ? (
                           "Archived"
-                        ) : (
-                          "Ready for your plan"
-                        )}
+                        ) : null}
                       </span>
                     </div>
                   </Card>
@@ -444,13 +442,16 @@ export function Machines({
           action={<Button onClick={() => setAdding(true)}>Add machine</Button>}
         />
       )}
-      <div className="note">
-        Different machines can have different resistance. Your loads, setup
-        notes, and records stay separate for each machine.
-      </div>
+
       {adding && <AddMachine state={s} onClose={() => setAdding(false)} />}
       {selected && stats && (
-        <Modal title={selected.name} onClose={() => setDetail(null)}>
+        <Modal
+          title={selected.name}
+          onClose={() => {
+            setDetail(null);
+            if (initialSelection) location.hash = "Machines";
+          }}
+        >
           <MachineVisual machine={selected} />
           <p>
             {[selected.brand, selected.model, selected.area]
@@ -468,17 +469,18 @@ export function Machines({
               ).toLocaleString()}
             />
           </div>
-          <h3>Saved setup</h3>
-          {Object.entries(selected.setup)
-            .filter(([, v]) => v)
-            .map(([k, v]) => (
-              <div className="list-line" key={k}>
-                <span>{setupLabels[k as keyof Setup]}</span>
-                <strong>{v}</strong>
-              </div>
-            ))}
-          {!Object.values(selected.setup).some(Boolean) && (
-            <p className="muted">No saved settings.</p>
+          {Object.values(selected.setup).some(Boolean) && (
+            <details>
+              <summary>Saved notes</summary>
+              {Object.entries(selected.setup)
+                .filter(([, v]) => v)
+                .map(([k, v]) => (
+                  <div className="list-line" key={k}>
+                    <span>{setupLabels[k as keyof Setup]}</span>
+                    <strong>{v}</strong>
+                  </div>
+                ))}
+            </details>
           )}
           <h3>Exercises performed</h3>
           {stats.exercises.length ? (

@@ -1,4 +1,4 @@
-import { Camera } from "lucide-react";
+import { Dumbbell } from "lucide-react";
 import type { Machine } from "./model";
 
 export const visualNames = {
@@ -321,10 +321,9 @@ export function MachineVisual({
         <div
           className="machine-visual-empty"
           role="img"
-          aria-label="No machine photo yet"
+          aria-label={machine?.name || "Choose equipment"}
         >
-          <Camera />
-          <span>Add a machine photo</span>
+          <Dumbbell />
         </div>
       )}
     </div>

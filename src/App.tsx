@@ -12,14 +12,14 @@ import {
   ChartNoAxesCombined,
   Utensils,
   Settings as SettingsIcon,
-  Activity,
+  Play,
   WifiOff,
-  CheckCircle2,
   ArrowUpRight,
   Ellipsis,
 } from "lucide-react";
 import { useRegisterSW } from "virtual:pwa-register/react";
-import { load, subscribe, getSnapshot, change } from "./db";
+import { load, subscribe, getSnapshot, change, changeActive } from "./db";
+import { pauseOrResume } from "./guide";
 import { type Program } from "./model";
 import { startWorkout } from "./logic";
 import { Onboarding } from "./Onboarding";
@@ -33,7 +33,6 @@ import { Button, Modal } from "./ui";
 const Progress = lazy(() => import("./Progress"));
 const nav = [
   ["Today", House],
-  ["Workout", Activity],
   ["Programs", CalendarDays],
   ["Machines", Dumbbell],
   ["Progress", ChartNoAxesCombined],
@@ -42,7 +41,7 @@ const nav = [
 function route() {
   const [page, query] = location.hash.slice(1).split("?");
   return {
-    page: [...nav.map(([name]) => name), "Settings"].includes(page)
+    page: [...nav.map(([name]) => name), "Settings", "Workout"].includes(page)
       ? page
       : "Today",
     machine: new URLSearchParams(query).get("machine"),
@@ -61,12 +60,14 @@ export default function App() {
     [more, setMore] = useState(false),
     [online, setOnline] = useState(navigator.onLine);
   const {
-    offlineReady: [offlineReady],
     needRefresh: [needRefresh],
     updateServiceWorker,
   } = useRegisterSW({ onRegisterError: () => {} });
   useEffect(() => {
-    void load();
+    void load().then(() => {
+      if (!location.hash && getSnapshot().state.active)
+        location.replace("#Workout");
+    });
     const hash = () => {
       const r = route();
       setPage(r.page);
@@ -98,16 +99,35 @@ export default function App() {
     setMachine(machineId);
     window.scrollTo({ top: 0, behavior: "instant" });
   };
-  const start = async (p: Program) => {
-    await change((s) => {
-      if (!s.active) s.active = startWorkout(s, p);
-    });
+  const start = async (p: Program, day: string | null = null) => {
+    try {
+      await change((s) => {
+        if (!s.active) s.active = startWorkout(s, p, day);
+      });
+    } catch {
+      return;
+    }
+    navigate("Workout");
+  };
+  const resume = async () => {
+    const session = s.active;
+    if (!session) return;
+    if (session.pausedAt !== null) {
+      try {
+        await changeActive(session.id, (active) => {
+          if (active.pausedAt !== null) pauseOrResume(active);
+        });
+      } catch {
+        return;
+      }
+    }
     navigate("Workout");
   };
   useEffect(() => {
     if (s.profile.onboarded) window.scrollTo(0, 0);
   }, [s.profile.onboarded]);
-  const found = s.history.find((w) => w.id === summary);
+  const activePage = page === "Workout" && !s.active ? "Today" : page;
+  const found = summary && s.history.find((w) => w.id === summary);
   if (!loaded)
     return (
       <div className="loading">
@@ -117,7 +137,11 @@ export default function App() {
     );
   if (!s.profile.onboarded && !error) return <Onboarding state={s} />;
   return (
-    <div className={"app-shell" + (page === "Workout" ? " workout-view" : "")}>
+    <div
+      className={
+        "app-shell" + (activePage === "Workout" ? " workout-view" : "")
+      }
+    >
       <a
         className="skip-link"
         href="#main"
@@ -138,7 +162,7 @@ export default function App() {
         </a>
         <nav aria-label="Main navigation">
           {nav
-            .filter(([name]) => name !== "Programs" && name !== "Nutrition")
+            .filter(([name]) => name !== "Nutrition")
             .map(([name, Icon]) => (
               <a
                 href={`#${name}`}
@@ -151,18 +175,13 @@ export default function App() {
                 className={page === name ? "active" : ""}
               >
                 <Icon size={20} />
-                <span>{name}</span>
-                {name === "Workout" && s.active && (
-                  <span className="active-dot" />
-                )}
+                <span>{name === "Programs" ? "Plan" : name}</span>
               </a>
             ))}
           <button
             className={
               "nav-more " +
-              (["Programs", "Nutrition", "Settings"].includes(page)
-                ? "active"
-                : "")
+              (["Nutrition", "Settings"].includes(page) ? "active" : "")
             }
             onClick={() => setMore(true)}
             aria-haspopup="dialog"
@@ -172,19 +191,6 @@ export default function App() {
           </button>
         </nav>
         <div className="sidebar-bottom">
-          {page !== "Workout" && (
-            <a
-              href="#Settings"
-              className={`settings-link ${page === "Settings" ? "active" : ""}`}
-              onClick={(e) => {
-                e.preventDefault();
-                navigate("Settings");
-              }}
-            >
-              <SettingsIcon size={19} />
-              Settings
-            </a>
-          )}
           <div className="profile-chip">
             <div>{(s.profile.name || "Y").slice(0, 1).toUpperCase()}</div>
             <span>{s.profile.name || "Your profile"}</span>
@@ -192,34 +198,35 @@ export default function App() {
         </div>
       </aside>
       <div className="main-shell">
-        {page !== "Workout" && (
+        {activePage !== "Workout" && (
           <header className="topbar">
             <a href="#Today" className="mobile-brand">
               GYM<span>.</span>
             </a>
             <span className="breadcrumb">
-              GYM <span>/</span> {page.toUpperCase()}
+              GYM <span>/</span>{" "}
+              {activePage === "Programs" ? "PLAN" : activePage.toUpperCase()}
             </span>
             <div className="row">
-              <span className="save-status">
-                {online ? <CheckCircle2 size={14} /> : <WifiOff size={14} />}{" "}
-                {error
-                  ? "Save needs attention"
-                  : saving
-                    ? "Saving…"
-                    : !online
-                      ? "Offline"
-                      : offlineReady
-                        ? "Offline ready"
-                        : "Saved on device"}
-              </span>
-              <button
-                className="mobile-settings"
-                aria-label="Settings"
-                onClick={() => navigate("Settings")}
-              >
-                <SettingsIcon size={21} />
-              </button>
+              {!online && (
+                <span className="save-status">
+                  <WifiOff size={14} /> Offline
+                </span>
+              )}
+              {s.active && activePage !== "Today" && (
+                <Button variant="ghost" onClick={() => void resume()}>
+                  <Play size={16} /> Resume workout
+                </Button>
+              )}
+              {activePage === "Today" && (
+                <span className="muted small">
+                  {new Date().toLocaleDateString(undefined, {
+                    weekday: "long",
+                    month: "short",
+                    day: "numeric",
+                  })}
+                </span>
+              )}
             </div>
           </header>
         )}
@@ -234,33 +241,29 @@ export default function App() {
               </Button>
             </div>
           )}
-          {needRefresh && (
+          {needRefresh && !s.active && !saving && (
             <div className="notice">
               A new version is ready.{" "}
-              {s.active ? (
-                "Finish your workout before updating."
-              ) : (
-                <Button
-                  variant="secondary"
-                  onClick={() => void updateServiceWorker(true)}
-                >
-                  Update GYM
-                </Button>
-              )}
+              <Button
+                variant="secondary"
+                onClick={() => void updateServiceWorker(true)}
+              >
+                Update GYM
+              </Button>
             </div>
           )}
-          {page === "Today" ? (
+          {activePage === "Today" ? (
             <Today
               state={s}
-              start={(p) => void start(p)}
+              resume={resume}
+              start={(p, date) => void start(p, date)}
               navigate={navigate}
               showWorkout={setSummary}
-              openMachine={(id) => navigate("Machines", id)}
             />
           ) : page === "Workout" ? (
             <Workout state={s} navigate={navigate} showWorkout={setSummary} />
           ) : page === "Programs" ? (
-            <Programs state={s} start={(p) => void start(p)} />
+            <Programs state={s} start={(p, date) => void start(p, date)} />
           ) : page === "Machines" ? (
             <Machines state={s} initialSelection={machine} />
           ) : page === "Progress" ? (
@@ -278,10 +281,6 @@ export default function App() {
         <Modal title="More" onClose={() => setMore(false)}>
           <div className="more-menu">
             {[
-              {
-                name: "Programs",
-                Icon: CalendarDays,
-              },
               {
                 name: "Nutrition",
                 Icon: Utensils,

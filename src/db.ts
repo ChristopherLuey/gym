@@ -1,10 +1,19 @@
 import Dexie, { type Table } from "dexie";
-import { stateSchema, type State } from "./model";
+import {
+  stateSchema,
+  workoutSchema,
+  type State,
+  type Workout,
+  type Machine,
+} from "./model";
 import { seed } from "./seed";
 import { updateTrainingPlan } from "./training-update";
 export class GymDB extends Dexie {
   state!: Table<{ id: string; value: State; revision: number }, string>;
   recovery!: Table<{ id: string; value: State; created: number }, string>;
+  sessions!: Table<Workout, string>;
+  equipment!: Table<Machine, string>;
+  live!: Table<{ id: string; revision: number; value: Workout | null }, string>;
   constructor(name = "gym-local") {
     super(name);
     this.version(1).stores({ state: "id", recovery: "id,created" });
@@ -29,23 +38,86 @@ export class GymDB extends Dexie {
         const rows = await tx.table("state").toArray();
         for (const row of rows) {
           // Preserve the complete pre-update data before revising future plans.
-          await tx
-            .table("recovery")
-            .put({
-              id: crypto.randomUUID(),
-              value: row.value,
-              created: Date.now(),
-            });
-          await tx
-            .table("state")
-            .put({
-              ...row,
-              value: migrate(row.value),
-              revision: row.revision ?? 0,
-            });
+          await tx.table("recovery").put({
+            id: crypto.randomUUID(),
+            value: row.value,
+            created: Date.now(),
+          });
+          await tx.table("state").put({
+            ...row,
+            snapshotTaken: true,
+            value: migrate(row.value),
+            revision: row.revision ?? 0,
+          });
         }
       });
+    this.version(4)
+      .stores({ live: "id", sessions: "id,finished", equipment: "id" })
+      .upgrade(async (tx) => {
+        const row = await tx.table("state").get("main");
+        if (!row) return;
+        const s = migrate(row.value);
+        // Older versions already received a snapshot in the v3 upgrade.
+        if (!row.snapshotTaken) {
+          await tx
+            .table("recovery")
+            .put({ id: crypto.randomUUID(), created: Date.now(), value: s });
+        }
+        await split(this, s, row.revision ?? 0);
+        const copy = await readState(this);
+        if (
+          !copy ||
+          copy.history.length !== s.history.length ||
+          JSON.stringify(copy.machines) !== JSON.stringify(s.machines) ||
+          JSON.stringify(copy.active) !== JSON.stringify(s.active) ||
+          copy.history.some(
+            (w, i) => JSON.stringify(w) !== JSON.stringify(s.history[i]),
+          )
+        )
+          throw new Error("Could not verify workout migration.");
+      });
   }
+}
+// The settings row retains ID order so backups and chronological ties round-trip.
+type Core = {
+  id: string;
+  value: State;
+  revision: number;
+  sessionIds?: string[];
+  machineIds?: string[];
+};
+function core(s: State, revision: number): Core {
+  return {
+    id: "main",
+    revision,
+    sessionIds: s.history.map((w) => w.id),
+    machineIds: s.machines.map((m) => m.id),
+    value: { ...s, active: null, history: [], machines: [] },
+  };
+}
+async function split(db: GymDB, s: State, revision: number) {
+  await db.sessions.clear();
+  await db.equipment.clear();
+  await db.sessions.bulkPut(s.history);
+  await db.equipment.bulkPut(s.machines);
+  await db.live.put({ id: "main", value: s.active, revision });
+  await db.state.put(core(s, revision));
+}
+export async function readState(
+  db: GymDB,
+  row?: Core,
+): Promise<State | undefined> {
+  row ??= await db.state.get("main");
+  if (!row) return;
+  if (!row.sessionIds || !row.machineIds) return migrate(row.value);
+  const live = await db.live.get("main");
+  if (!live) throw Error("Missing session storage");
+  return validateState({
+    ...row.value,
+    history: await db.sessions.bulkGet(row.sessionIds),
+    machines: await db.equipment.bulkGet(row.machineIds),
+    active: live.value,
+  });
 }
 export function migrate(input: unknown): State {
   const v = structuredClone(input) as Record<string, unknown>;
@@ -90,6 +162,14 @@ export function validateState(input: unknown): State {
       if (!ex.has(i.exerciseId) || (i.machineId && !machines.has(i.machineId)))
         throw new Error("A program references missing equipment or exercises.");
   for (const w of [...s.history, ...(s.active ? [s.active] : [])]) {
+    if (w.plannedDate) {
+      const date = new Date(w.plannedDate + "T12:00:00Z");
+      if (
+        !Number.isFinite(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== w.plannedDate
+      )
+        throw Error("Invalid scheduled day.");
+    }
     if (
       !unique(w.entries.map((e) => e.id)) ||
       w.started < 0 ||
@@ -119,43 +199,46 @@ export function validateState(input: unknown): State {
     throw new Error("Active workout is already finished.");
   return s;
 }
-export const encodeBackup = (s: State) =>
-  JSON.stringify(
-    {
-      app: "GYM",
-      version: 3,
-      exportedAt: new Date().toISOString(),
-      data: validateState(s),
-    },
-    null,
-    2,
-  );
-export function decodeBackup(raw: string): State {
-  if (raw.length > 30_000_000) throw new Error("Backup exceeds 30 MB.");
+export const backupLimit = 100_000_000;
+export const backupVersion = 4;
+function checkSize(raw: string) {
+  if (new Blob([raw]).size > backupLimit)
+    throw new Error("Backup exceeds the 100 MB limit.");
+}
+export function encodeBackup(s: State) {
+  const raw = JSON.stringify({
+    app: "GYM",
+    version: backupVersion,
+    exportedAt: new Date().toISOString(),
+    data: validateState(s),
+  });
+  checkSize(raw);
+  return raw;
+}
+export function decodeBackup(raw: string) {
+  checkSize(raw);
   const v = JSON.parse(raw);
-  if (v.app !== "GYM" || ![1, 2, 3].includes(v.version))
+  if (v?.app !== "GYM" || ![1, 2, 3, backupVersion].includes(v.version))
     throw new Error("This is not a supported GYM backup.");
   return migrate(v.data);
 }
 export async function restore(db: GymDB, s: State) {
   s = migrate(s);
-  await db.transaction("rw", db.state, db.recovery, async () => {
-    const before = await db.state.get("main");
-    if (before?.value.active)
+  await db.transaction("rw", db.tables, async () => {
+    const row = await db.state.get("main");
+    const before = await readState(db, row);
+    if (before?.active)
       throw new Error(
         "Finish or discard the active workout before restoring a backup.",
       );
     if (before)
       await db.recovery.put({
         id: crypto.randomUUID(),
-        value: before.value,
+        value: before,
         created: Date.now(),
       });
-    await db.state.put({
-      id: "main",
-      value: s,
-      revision: (before?.revision ?? 0) + 1,
-    });
+    const live = await db.live.get("main");
+    await split(db, s, Math.max(row?.revision ?? 0, live?.revision ?? 0) + 1);
   });
 }
 export const db = new GymDB();
@@ -180,60 +263,57 @@ export const subscribe = (f: () => void) => {
   };
 };
 export const getSnapshot = () => snapshot;
-export async function load() {
-  try {
-    // Initialization is transactional so two new tabs cannot overwrite one another.
-    await db.transaction("rw", db.state, async () => {
-      const row = await db.state.get("main");
-      current = row ? migrate(row.value) : seed();
-      if (!row || row.value.schema !== current.schema)
-        await db.state.put({
-          id: "main",
-          value: current,
-          revision: row ? row.revision + 1 : 0,
-        });
-    });
-    loaded = true;
-    error = "";
-    emit();
-  } catch (e) {
-    error =
-      "Storage could not be opened. Your existing data has not been replaced. " +
-      String(e);
-    loaded = true;
-    emit();
-  }
+let revision = 0,
+  liveRevision = 0;
+let conflictEpoch = 0;
+async function refresh() {
+  const data = await db.transaction("rw", db.tables, async () => {
+    const row = await db.state.get("main");
+    if (!row) {
+      const s = seed();
+      await split(db, s, 0);
+      return { s, rev: 0, live: 0 };
+    }
+    const s = await readState(db, row);
+    if (!s) throw Error("Missing profile.");
+    return {
+      s,
+      rev: row.revision,
+      live: (await db.live.get("main"))!.revision,
+    };
+  });
+  current = data.s;
+  revision = data.rev;
+  liveRevision = data.live;
+  loaded = true;
 }
 let queue = Promise.resolve();
-export function change(fn: (s: State) => void): Promise<void> {
+class ChangedElsewhere extends Error {}
+function check(match: boolean) {
+  if (!match)
+    throw new ChangedElsewhere(
+      "Workout changed in another tab. Check it and retry.",
+    );
+}
+function enqueue(fn: () => Promise<void>, notify = true, read = false) {
+  const epoch = conflictEpoch;
   pendingSaves++;
-  emit();
   const task = queue.then(async () => {
     try {
-      await db.transaction("rw", db.state, async () => {
-        const row = await db.state.get("main");
-        if (!row)
-          throw new Error(
-            "Storage is unavailable. Export your data before reloading.",
-          );
-        const next = migrate(row.value);
-        fn(next);
-        validateState(next);
-        await db.state.put({
-          id: "main",
-          value: next,
-          revision: row.revision + 1,
-        });
-        current = next;
-      });
+      if (!read && epoch !== conflictEpoch)
+        throw Error("Pending changes cancelled. Check the latest session.");
+      await fn();
       error = "";
-      emit();
-      channel?.postMessage("changed");
+      if (notify) channel?.postMessage("changed");
     } catch (e) {
+      if (e instanceof ChangedElsewhere) {
+        conflictEpoch++;
+        await refresh();
+      }
       error =
-        "Could not save this change. Please retry or export a backup. " +
+        (loaded ? "Change not saved. " : "Storage unavailable. ") +
         (e instanceof Error ? e.message : String(e));
-      emit();
+      loaded = true;
       throw e;
     } finally {
       pendingSaves--;
@@ -243,13 +323,75 @@ export function change(fn: (s: State) => void): Promise<void> {
   queue = task.catch(() => {});
   return task;
 }
-export async function importState(s: State) {
-  await queue;
-  await restore(db, s);
-  await load();
-  channel?.postMessage("changed");
+export function load() {
+  return enqueue(refresh, false, true).catch(() => {});
 }
-if (channel)
-  channel.onmessage = () => {
-    void queue.then(load);
-  };
+export function change(fn: (s: State) => void) {
+  return enqueue(async () => {
+    const next = await db.transaction("rw", db.tables, async () => {
+      const row = await db.state.get("main"),
+        live = await db.live.get("main");
+      check(row?.revision === revision && live?.revision === liveRevision);
+      // General changes never edit completed history. Finish is the only append.
+      const next: State = {
+        ...structuredClone({ ...current, history: [] }),
+        history: [...current.history],
+      };
+      fn(next);
+      validateState({
+        ...next,
+        history: next.history.slice(current.history.length),
+      });
+      if (next.history.length > current.history.length) {
+        await db.sessions.bulkAdd(next.history.slice(current.history.length));
+      } else next.history = current.history;
+      const changed = next.machines.filter(
+        (m, i) => JSON.stringify(m) !== JSON.stringify(current.machines[i]),
+      );
+      if (changed.length) await db.equipment.bulkPut(changed);
+      await db.state.put(core(next, revision + 1));
+      await db.live.put({
+        id: "main",
+        value: next.active,
+        revision: liveRevision + 1,
+      });
+      return next;
+    });
+    current = next;
+    revision++;
+    liveRevision++;
+  });
+}
+// The hot path touches one small row. Commit before publishing to React.
+export function changeActive(
+  id: string,
+  fn: (w: Workout) => void,
+  notify = true,
+) {
+  return enqueue(async () => {
+    const next = await db.transaction("rw", db.live, async () => {
+      const live = await db.live.get("main");
+      if (
+        !live?.value ||
+        live.value.id !== id ||
+        live.revision !== liveRevision
+      )
+        throw new ChangedElsewhere(
+          "This session changed. Check it before retrying.",
+        );
+      fn(live.value);
+      const value = workoutSchema.parse(live.value);
+      await db.live.put({ id: "main", value, revision: liveRevision + 1 });
+      return value;
+    });
+    current = { ...current, active: next };
+    liveRevision++;
+  }, notify);
+}
+export function importState(s: State) {
+  return enqueue(async () => {
+    await restore(db, s);
+    await refresh();
+  });
+}
+if (channel) channel.onmessage = () => void load();

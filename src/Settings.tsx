@@ -10,20 +10,36 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { type State, type Profile, localDay } from "./model";
-import { change, db, encodeBackup, decodeBackup, importState } from "./db";
+import {
+  change,
+  db,
+  backupLimit,
+  backupVersion,
+  encodeBackup,
+  decodeBackup,
+  importState,
+} from "./db";
 import { Button, Card, Field, Heading, Modal, SectionTitle } from "./ui";
 export function downloadBackup(state: State) {
+  let raw: string;
+  try {
+    raw = encodeBackup(state);
+  } catch (e) {
+    alert(String(e));
+    return false;
+  }
   const url = URL.createObjectURL(
-    new Blob([encodeBackup(state)], { type: "application/json" }),
+    new Blob([raw], { type: "application/json" }),
   );
   const a = document.createElement("a");
   a.href = url;
   a.download = `gym-backup-${localDay()}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }
 export function Settings({ state: s }: { state: State }) {
-  const [p, setP] = useState<Profile>(s.profile),
+  const [changes, patchFields] = useState<Partial<Profile>>({}),
     [message, setMessage] = useState(""),
     [imported, setImported] = useState<State | null>(null),
     [recovery, setRecovery] = useState<{ id: string; created: number }[]>([]),
@@ -32,15 +48,17 @@ export function Settings({ state: s }: { state: State }) {
     void db.recovery
       .orderBy("created")
       .reverse()
+      .limit(5)
       .toArray()
       .then((r) => setRecovery(r.map(({ id, created }) => ({ id, created }))));
     void navigator.storage?.persisted?.().then(setPersisted);
   }, []);
-  const patch = (v: Partial<Profile>) => setP({ ...p, ...v });
+  const p = { ...s.profile, ...changes };
+  const patch = (v: Partial<Profile>) => patchFields({ ...changes, ...v });
   const read = async (file: File) => {
     try {
-      if (file.size > 30_000_000)
-        throw new Error("Choose a backup smaller than 30 MB.");
+      if (file.size > backupLimit)
+        throw new Error("Choose a backup up to 100 MB.");
       setImported(decodeBackup(await file.text()));
       setMessage("");
     } catch (e) {
@@ -59,10 +77,21 @@ export function Settings({ state: s }: { state: State }) {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await change((s) => {
-                s.profile = p;
-              });
-              setMessage("Profile saved.");
+              try {
+                await change((s) => {
+                  if (
+                    s.active &&
+                    changes.units &&
+                    changes.units !== s.profile.units
+                  )
+                    throw Error("Change units between sessions.");
+                  Object.assign(s.profile, changes);
+                });
+                patchFields({});
+                setMessage("Profile saved.");
+              } catch {
+                setMessage("Profile changes could not be saved.");
+              }
             }}
           >
             <Field label="Name">
@@ -86,6 +115,7 @@ export function Settings({ state: s }: { state: State }) {
               <Field label="Weight units">
                 <select
                   value={p.units}
+                  disabled={!!s.active}
                   onChange={(e) =>
                     patch({ units: e.target.value as Profile["units"] })
                   }
@@ -138,7 +168,7 @@ export function Settings({ state: s }: { state: State }) {
             </Field>
             <Button variant="primary">Save profile</Button>
           </form>
-          <p className="muted small">Training days are editable in Programs.</p>
+          <p className="muted small">Change training days in Plan.</p>
         </Card>
         <div className="stack">
           <Card>
@@ -150,7 +180,6 @@ export function Settings({ state: s }: { state: State }) {
                   className={s.profile.theme === t ? "selected" : ""}
                   aria-pressed={s.profile.theme === t}
                   onClick={() => {
-                    patch({ theme: t });
                     void change((s) => {
                       s.profile.theme = t;
                     }).catch(() => {});
@@ -175,8 +204,7 @@ export function Settings({ state: s }: { state: State }) {
               </p>
             </div>
             <small>
-              Import replaces data; it does not merge histories. A recovery copy
-              is saved first.
+              Restoring replaces local data and keeps a recovery copy.
             </small>
           </Card>
         </div>
@@ -191,8 +219,8 @@ export function Settings({ state: s }: { state: State }) {
           <Button
             variant="primary"
             onClick={() => {
-              downloadBackup(s);
-              setMessage("Backup exported. Keep the file in a safe place.");
+              if (downloadBackup(s))
+                setMessage("Backup exported. Keep the file in a safe place.");
             }}
           >
             <Download size={18} />
@@ -233,17 +261,14 @@ export function Settings({ state: s }: { state: State }) {
             : persisted
               ? "granted"
               : "not yet granted"}
-          . Schema version 2. Backup files include personal data and machine
-          photos.
+          . Backup version {backupVersion} · 100 MB limit.
         </p>
         {recovery.length > 0 && (
           <>
             <h3>Recovery snapshots</h3>
             {recovery.slice(0, 5).map((r) => (
               <div className="list-line" key={r.id}>
-                <span>
-                  Before import · {new Date(r.created).toLocaleString()}
-                </span>
+                <span>Snapshot · {new Date(r.created).toLocaleString()}</span>
                 <Button
                   variant="ghost"
                   onClick={async () => {
@@ -274,14 +299,11 @@ export function Settings({ state: s }: { state: State }) {
             </li>
             <li>Tap Share, then Add to Home Screen.</li>
             <li>Keep the name GYM and tap Add.</li>
-            <li>
-              Open GYM from its icon while online once, then look for “Offline
-              ready.”
-            </li>
+            <li>Open GYM from its icon once while online.</li>
           </ol>
           <p className="muted small">
             Export a backup before moving between Safari and the home-screen
-            app; their storage may differ.
+            app. Their storage may differ.
           </p>
         </details>
       </Card>
@@ -317,14 +339,19 @@ export function Settings({ state: s }: { state: State }) {
               onClick={async () => {
                 try {
                   await importState(imported);
-                  setP(imported.profile);
+                  patchFields({});
                   setImported(null);
                   setMessage(
                     "Backup restored. Your previous data is available as a recovery snapshot.",
                   );
-                  const rows = await db.recovery.toArray();
+                  const rows = await db.recovery
+                    .orderBy("created")
+                    .reverse()
+                    .limit(5)
+                    .toArray();
                   setRecovery(rows.map(({ id, created }) => ({ id, created })));
                 } catch (e) {
+                  setImported(null);
                   setMessage("Import failed. " + String(e));
                 }
               }}

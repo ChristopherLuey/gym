@@ -18,6 +18,16 @@ async function openMachineDetails() {
     .click();
 }
 async function openEditor() {
+  if (await page.locator(".focus-workout").count()) {
+    await page
+      .getByRole("button", { name: "Workout plan", exact: true })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Edit workout", exact: true })
+      .click();
+    return;
+  }
   const button = page.getByRole("button", {
     name: "Edit workout",
     exact: true,
@@ -50,15 +60,21 @@ try {
     .click();
   await page.getByRole("button", { name: "Add machine", exact: true }).click();
   await page.getByLabel("Machine name").fill(equipmentName);
+  const legacy = await page.getByLabel("Seat position").count();
+  if (!legacy) await page.getByText("More details", { exact: true }).click();
   await page.getByLabel("Equipment type").selectOption("Free weights");
   await page.getByLabel("Machine illustration").selectOption("bench");
-  await page.getByLabel("Seat position").fill("4");
+  if (legacy) await page.getByLabel("Seat position").fill("4");
   await page.getByRole("button", { name: "Save machine", exact: true }).click();
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page
-    .getByRole("dialog")
-    .getByRole("link", { name: /Programs/ })
-    .click();
+  if (!legacy)
+    await page.getByRole("link", { name: "Plan", exact: true }).click();
+  else {
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page
+      .getByRole("dialog")
+      .getByRole("link", { name: /Programs/ })
+      .click();
+  }
   await page
     .getByRole("button", { name: "Edit Full Body A", exact: true })
     .click();
@@ -106,9 +122,10 @@ try {
     const registration = await navigator.serviceWorker.ready;
     await registration.update();
   });
-  await expect(
-    page.getByText("Finish your workout before updating.", { exact: false }),
-  ).toBeVisible({ timeout: 60000 });
+  if (legacy)
+    await expect(
+      page.getByText("Finish your workout before updating.", { exact: false }),
+    ).toBeVisible({ timeout: 60000 });
   await expect(
     page.getByRole("button", { name: "Update GYM", exact: true }),
   ).toHaveCount(0);
@@ -120,9 +137,10 @@ try {
   ).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await page.getByRole("button", { name: "Save workout", exact: true }).click();
-  await expect(
-    page.getByText("Setup: seat: 4", { exact: false }),
-  ).toBeVisible();
+  if (legacy)
+    await expect(
+      page.getByText("Setup: seat: 4", { exact: false }),
+    ).toBeVisible();
   await page.getByRole("button", { name: /^(Keep the rhythm|Done)$/ }).click();
   await expect(
     page.getByRole("button", { name: "Update GYM", exact: true }),
@@ -167,15 +185,15 @@ try {
   await expect(
     card.getByLabel(`${exercise} set 1 weight`, { exact: true }),
   ).toHaveValue("50");
+  await page.getByRole("link", { name: "GYM Today" }).click();
   await openMachineDetails();
-  await expect(
-    page.locator(".list-line").filter({ hasText: "Seat position" }),
-  ).toHaveText("Seat position4");
+  if (legacy) await page.getByText("Saved notes", { exact: true }).click();
+  if (legacy)
+    await expect(
+      page.locator(".list-line").filter({ hasText: "Seat position" }),
+    ).toHaveText("Seat position4");
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
-  await page
-    .getByRole("navigation")
-    .getByRole("link", { name: "Workout", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Resume workout" }).click();
   await openEditor();
   await card
     .getByRole("button", { name: `Complete ${exercise} set 1`, exact: true })
@@ -205,7 +223,7 @@ try {
     checkedAt: new Date().toISOString(),
     activeUpdateDeferred: true,
     historyRetained: true,
-    machineSetupRetained: true,
+    machineSetupRetained: legacy ? true : "no legacy fields",
     offlineLoggingPersisted: true,
     browserErrors: errors,
   };

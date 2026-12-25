@@ -26,9 +26,11 @@ test("guided session walks through every set and machine, survives offline rest 
   const complete = await page
     .getByRole("button", { name: "Set complete", exact: true })
     .boundingBox();
-  const navigation = await page.getByRole("navigation").boundingBox();
+  await expect(page.getByRole("navigation")).toHaveCount(0);
   if ((page.viewportSize()?.width ?? 1000) < 700) {
-    expect(complete!.y + complete!.height).toBeLessThanOrEqual(navigation!.y);
+    expect(complete!.y + complete!.height).toBeLessThanOrEqual(
+      page.viewportSize()!.height,
+    );
   }
   await expect(
     page.getByRole("button", {
@@ -36,7 +38,7 @@ test("guided session walks through every set and machine, survives offline rest 
     }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("img", {
+    page.locator(".focus-stage").getByRole("img", {
       name: "Bench & barbell equipment illustration",
     }),
   ).toBeVisible();
@@ -82,9 +84,7 @@ test("guided session walks through every set and machine, survives offline rest 
     path: "test-results/" + info.project.name + "-guided-rest.png",
     fullPage: true,
   });
-  await page
-    .getByRole("button", { name: /^Next (set|exercise)$/, exact: true })
-    .click();
+  await page.getByRole("button", { name: "Skip rest", exact: true }).click();
   await expect(page.getByLabel("Set weight", { exact: true })).toHaveValue(
     "50",
   );
@@ -96,9 +96,7 @@ test("guided session walks through every set and machine, survives offline rest 
     await page
       .getByRole("button", { name: "Set complete", exact: true })
       .click();
-    await page
-      .getByRole("button", { name: /^Next (set|exercise)$/, exact: true })
-      .click();
+    await page.getByRole("button", { name: "Skip rest", exact: true }).click();
   }
   await expect(
     page.getByRole("heading", { name: "Lat pulldown", exact: true }),
@@ -119,15 +117,8 @@ test("guided session walks through every set and machine, survives offline rest 
       await page
         .getByRole("button", { name: "Set complete", exact: true })
         .click();
-      await page
-        .getByRole("button", {
-          name:
-            index === 4 && set === 3
-              ? "Review workout"
-              : /^Next (set|exercise)$/,
-          exact: true,
-        })
-        .click();
+      if (index !== 4 || set !== 3)
+        await page.getByRole("button", { name: "Skip rest" }).click();
     }
   }
   await expect(
@@ -136,9 +127,7 @@ test("guided session walks through every set and machine, survives offline rest 
   await expect(page.getByLabel("Sets complete", { exact: true })).toHaveText(
     "24/24",
   );
-  await page
-    .getByRole("button", { name: "Finish workout", exact: true })
-    .click();
+  await expect(page.getByRole("heading", { name: "Rest" })).toHaveCount(0);
   await page.getByRole("button", { name: "Save workout", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Workout saved" }),
@@ -154,26 +143,25 @@ test("guided machine replacement and plan navigation preserve completed sets", a
   await begin(page);
   await page.getByLabel("Set weight", { exact: true }).fill("40");
   await page.getByRole("button", { name: "Set complete", exact: true }).click();
+  await page.getByRole("button", { name: "Skip rest", exact: true }).click();
+  await page.getByRole("button", { name: "Busy?", exact: true }).click();
   await page
-    .getByRole("button", { name: /^Next (set|exercise)$/, exact: true })
+    .getByRole("dialog")
+    .getByRole("button", { name: /Incline chest press/i })
+    .first()
     .click();
-  await page
-    .getByRole("button", { name: "Machine occupied?", exact: true })
-    .click();
-  await page.getByLabel("Replacement machine").selectOption("m-press");
-  await page.getByRole("button", { name: "Use this setup" }).click();
   await expect(
-    page.getByRole("img", {
+    page.locator(".focus-stage").getByRole("img", {
       name: "Incline chest press equipment illustration",
     }),
   ).toBeVisible();
   await page.reload();
   await expect(
-    page.getByRole("img", {
+    page.locator(".focus-stage").getByRole("img", {
       name: "Incline chest press equipment illustration",
     }),
   ).toBeVisible();
-  await expect(page.getByLabel("Set weight", { exact: true })).toHaveValue("0");
+  await expect(page.getByLabel("Set weight", { exact: true })).toHaveValue("");
   await page.getByRole("button", { name: "Workout plan", exact: true }).click();
   await page
     .getByRole("dialog")
@@ -182,7 +170,11 @@ test("guided machine replacement and plan navigation preserve completed sets", a
   await expect(
     page.getByRole("heading", { name: "Lat pulldown", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await page.getByRole("button", { name: "Workout plan" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Edit workout" })
+    .click();
   await expect(
     page.locator(".live-exercise").first().locator(".set-row"),
   ).toHaveCount(1);
@@ -217,24 +209,22 @@ test("guided screens and simpler navigation remain accessible in both themes", a
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     ).toBe(true);
-    if (phase === "set")
+    if (phase === "set") {
+      await page.getByLabel("Set weight").fill("35");
       await page
         .getByRole("button", { name: "Set complete", exact: true })
         .click();
+    }
   }
+  await page.getByRole("link", { name: "GYM Today" }).click();
   await page.getByRole("button", { name: "More", exact: true }).click();
   await page
     .getByRole("dialog")
     .getByRole("link", { name: /Settings/ })
     .click();
   await page.getByRole("button", { name: "Daylight" }).click();
-  await page
-    .getByRole("navigation")
-    .getByRole("link", { name: "Workout", exact: true })
-    .click();
-  await page
-    .getByRole("button", { name: /^Next (set|exercise)$/, exact: true })
-    .click();
+  await page.getByRole("button", { name: "Resume workout" }).click();
+  await page.getByRole("button", { name: "Skip rest", exact: true }).click();
   const light = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();

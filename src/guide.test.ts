@@ -47,7 +47,7 @@ describe("guided workout", () => {
     completeGuidedSet(w, e.id, e.sets[1].id, 11000);
     expect(e.sets[1].done).toBe(false);
   });
-  it("returns to the next set, then the next machine, only after rest is ended", () => {
+  it("returns to the next set, then the next machine, with the next movement visible during rest", () => {
     const w = workout(),
       e = w.entries[0];
     completeGuidedSet(w, e.id, e.sets[0].id, 1000);
@@ -61,7 +61,7 @@ describe("guided workout", () => {
       continueGuide(w);
       completeGuidedSet(w, e.id, set.id, 3000);
     }
-    expect(guidePosition(w).entry?.id).toBe(e.id);
+    expect(guidePosition(w).entry?.id).toBe(w.entries[1].id);
     continueGuide(w);
     expect(guidePosition(w)).toMatchObject({
       stage: "train",

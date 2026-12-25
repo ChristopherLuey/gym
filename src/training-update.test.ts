@@ -1,7 +1,14 @@
 import Dexie from "dexie";
 import { describe, expect, it } from "vitest";
 import { seed } from "./seed";
-import { GymDB, migrate, decodeBackup, encodeBackup, restore } from "./db";
+import {
+  GymDB,
+  migrate,
+  decodeBackup,
+  encodeBackup,
+  restore,
+  readState,
+} from "./db";
 import { newEntry, previous, startWorkout, repeatProgram } from "./logic";
 import { visualKind } from "./MachineVisual";
 
@@ -69,7 +76,7 @@ describe("four-by-ten training revision", () => {
     const db = new GymDB(name);
     try {
       const row = await db.state.get("main");
-      const after = row!.value;
+      const after = (await readState(db))!;
       expect(after.schema).toBe(3);
       expect(row!.revision).toBe(8);
       expect(after.active).toEqual(before.active);
@@ -134,7 +141,7 @@ describe("four-by-ten training revision", () => {
     const db = new GymDB(`restore-${crypto.randomUUID()}`);
     try {
       await restore(db, before as unknown as ReturnType<typeof seed>);
-      expect((await db.state.get("main"))?.value).toEqual(after);
+      expect(await readState(db)).toEqual(after);
     } finally {
       await db.delete();
     }

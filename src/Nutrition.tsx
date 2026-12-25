@@ -4,8 +4,45 @@ import { type State, localDay, fromKg, toKg, uid, formatDate } from "./model";
 import { change } from "./db";
 import { weightTrend } from "./logic";
 import { Button, Card, Field, Heading, SectionTitle, Stat, Modal } from "./ui";
+export function WeighIn({ s }: { s: State }) {
+  const [value, input] = useState("");
+  const kg = s.weights.find((w) => w.date === localDay())?.kg;
+  return (
+    <form
+      className="weigh-in"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        await change((s) => {
+          const date = localDay(),
+            kg = toKg(Number(value), s.profile.units);
+          const previous = s.weights.find((w) => w.date === date);
+          if (previous) previous.kg = kg;
+          else s.weights.push({ id: uid(), date, kg });
+        });
+        input("");
+      }}
+    >
+      <Field label={"Weight today (" + s.profile.units + ")"}>
+        <input
+          type="number"
+          required
+          min="20"
+          step="0.1"
+          max={s.profile.units === "kg" ? 500 : 1100}
+          placeholder={kg ? String(fromKg(kg, s.profile.units)) : "—"}
+          inputMode="decimal"
+          value={value}
+          onChange={(e) => input(e.target.value)}
+        />
+      </Field>
+      <Button variant="secondary" aria-label="Save weigh-in">
+        {kg ? "Update" : "Save"}
+      </Button>
+    </form>
+  );
+}
 export function Nutrition({ state: s }: { state: State }) {
-  const [weight, setWeight] = useState(""),
+  const [recent, setRecent] = useState(""),
     [date, setDate] = useState(localDay()),
     [name, setName] = useState(""),
     [protein, setProtein] = useState(""),
@@ -28,29 +65,28 @@ export function Nutrition({ state: s }: { state: State }) {
     calorieTotal = logs.reduce((n, l) => n + l.calories, 0),
     goalProtein =
       s.profile.proteinGoal ?? (current ? Math.round(current.kg * 1.6) : null);
-  const saveMeal = async () => {
+
+  const log = async (
+    food: { name: string; protein: number; calories: number },
+    save = false,
+  ) => {
+    const id = uid();
     await change((s) => {
-      if (meal) {
-        s.meals.push({
-          id: uid(),
-          name: name || "My meal",
-          protein: Number(protein),
-          calories: Number(calories) || 0,
-        });
-      }
-      s.nutrition.push({
-        id: uid(),
-        date,
-        name: name || "Protein entry",
-        protein: Number(protein),
-        calories: Number(calories) || 0,
-      });
+      const entry = {
+        name: food.name,
+        protein: food.protein,
+        calories: food.calories,
+      };
+      s.nutrition.push({ ...entry, date, id });
+      if (save) s.meals.push({ ...entry, id: uid() });
     });
-    setName("");
-    setProtein("");
-    setCalories("");
-    setMeal(false);
+    setRecent(id);
   };
+  const detailed = s.profile.tracking;
+  const toggle = () =>
+    void change((s) => {
+      s.profile.tracking = !s.profile.tracking;
+    });
   return (
     <>
       <Heading
@@ -61,214 +97,111 @@ export function Nutrition({ state: s }: { state: State }) {
           </Button>
         }
       />
-      <div className="stats-grid">
-        <Card>
-          <Stat
-            label="CURRENT WEIGHT"
-            value={
-              current ? (
-                <>
-                  {fromKg(current.kg, s.profile.units)}{" "}
-                  <em>{s.profile.units}</em>
-                </>
-              ) : (
-                "—"
-              )
-            }
-            detail={
-              current
-                ? `Logged ${formatDate(current.date)}`
-                : "No weigh-ins yet"
-            }
-          />
-        </Card>
-        <Card>
-          <Stat
-            label="7-DAY AVERAGE"
-            value={
-              avg ? (
-                <>
-                  {fromKg(avg, s.profile.units)} <em>{s.profile.units}</em>
-                </>
-              ) : (
-                "—"
-              )
-            }
-            detail={`${trend.recentCount} weigh-ins in the last seven days`}
-          />
-        </Card>
-        <Card>
-          <Stat
-            label="YOUR TARGET"
-            value={
-              s.profile.targetKg ? (
-                <>
-                  {fromKg(s.profile.targetKg, s.profile.units)}{" "}
-                  <em>{s.profile.units}</em>
-                </>
-              ) : (
-                "—"
-              )
-            }
-            detail={
-              current && s.profile.targetKg
-                ? `${fromKg(s.profile.targetKg - current.kg, s.profile.units)} ${s.profile.units} from your target`
-                : "No target set"
-            }
-          />
-        </Card>
-      </div>
-      {trend.delta !== null && (
-        <p className="note">
-          {trend.delta > 0 ? "+" : ""}
-          {fromKg(trend.delta, s.profile.units)} {s.profile.units} weekly
-          average change
-          {s.profile.targetKg
-            ? ` · ${trend.direction === "toward" ? "Toward target" : trend.direction === "away" ? "Away from target" : "Unchanged"}`
-            : ""}
-        </p>
-      )}
-      <div className="split-grid">
-        <Card>
-          <SectionTitle title="Weight" />
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              await change((s) => {
-                const existing = s.weights.find((w) => w.date === localDay());
-                if (existing)
-                  existing.kg = toKg(Number(weight), s.profile.units);
-                else
-                  s.weights.push({
-                    id: uid(),
-                    date: localDay(),
-                    kg: toKg(Number(weight), s.profile.units),
-                  });
-              });
-              setWeight("");
-            }}
-          >
-            <Field
-              label={`Weight today (${s.profile.units})`}
-              hint="Updates today’s weight."
-            >
-              <input
-                type="number"
-                inputMode="decimal"
-                required
-                min="20"
-                max={s.profile.units === "kg" ? 500 : 1100}
-                step="0.1"
-                placeholder="Enter your weight"
-                value={weight}
-                onChange={(e) => setWeight(e.target.value)}
-              />
-            </Field>
-            <Button variant="primary">
-              <Plus size={16} />
-              Save weigh-in
-            </Button>
-          </form>
-          <div className="divider" />
-          {weights
-            .slice(-4)
-            .reverse()
-            .map((w) => (
-              <div className="list-line" key={w.id}>
-                <span>{formatDate(w.date)}</span>
-                <strong>
-                  {fromKg(w.kg, s.profile.units)} {s.profile.units}
-                </strong>
-              </div>
-            ))}
-        </Card>
+      <div className="split-grid fuel">
         <Card>
           <SectionTitle
             title="Protein"
-            extra={<Utensils size={18} className="accent" />}
-          />
-          <div className="protein-total">
-            {proteinTotal}
-            <span> / {goalProtein ?? "—"} g</span>
-          </div>
-          <div className="bar">
-            <span
-              style={{
-                width: `${goalProtein ? Math.min(100, (proteinTotal / goalProtein) * 100) : 0}%`,
-              }}
-            />
-          </div>
-          <p className="small muted">
-            {goalProtein
-              ? `${Math.max(0, goalProtein - proteinTotal)} g to your daily goal`
-              : "Add a weight or set your own protein goal."}
-          </p>
-          <details>
-            <summary>Protein target</summary>
-            <p className="small">Default: 1.6 g/kg daily. Adjust in Goals.</p>
-            <a
-              className="text-button"
-              href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5477153/"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Source: ISSN ↗
-            </a>
-          </details>
-          <div className="divider" />
-          <Button
-            variant="ghost"
-            onClick={() =>
-              void change((s) => {
-                s.profile.tracking = !s.profile.tracking;
-              }).catch(() => {})
-            }
-          >
-            {s.profile.tracking
-              ? "Skip detailed food tracking"
-              : "Enable simple food tracking"}
-          </Button>
-        </Card>
-      </div>
-      {s.profile.tracking && (
-        <div className="split-grid">
-          <Card>
-            <SectionTitle title="Food log" />
-            <Field label="Logging date">
+            extra={
               <input
+                className="log-date"
                 type="date"
+                aria-label="Logging date"
                 required
                 value={date}
                 max={localDay()}
                 onChange={(e) => {
-                  if (e.target.value) setDate(e.target.value);
+                  if (e.target.value && e.target.value <= localDay())
+                    setDate(e.target.value);
                 }}
               />
-            </Field>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveMeal();
-              }}
-            >
-              <Field label="Food or meal (optional)">
+            }
+          />
+          <div className="protein-total">
+            {Number(proteinTotal.toFixed(1))}
+            <span>{goalProtein ? " / " + goalProtein : ""} g</span>
+          </div>
+          {goalProtein && (
+            <>
+              <div className="bar">
+                <span
+                  style={{
+                    width:
+                      Math.min(100, (proteinTotal * 100) / goalProtein) + "%",
+                  }}
+                />
+              </div>
+              <small>
+                {Number(Math.max(0, goalProtein - proteinTotal).toFixed(1))} g
+                remaining
+              </small>
+            </>
+          )}
+          <div className="quick-meals">
+            {s.meals.map((m) => (
+              <Button
+                key={m.id}
+                variant="secondary"
+                onClick={() => void log(m)}
+              >
+                + {m.name} <small>{m.protein} g</small>
+              </Button>
+            ))}
+          </div>
+          {logs.some((l) => l.id === recent) && (
+            <div className="row added-meal" role="status">
+              <small>Added · {logs.find((l) => l.id === recent)?.name}</small>
+              <Button
+                variant="ghost"
+                onClick={() =>
+                  void change((s) => {
+                    s.nutrition = s.nutrition.filter((l) => l.id !== recent);
+                  })
+                }
+              >
+                Undo
+              </Button>
+            </div>
+          )}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await log(
+                {
+                  name: (detailed && name.trim()) || "Protein entry",
+                  protein: Number(protein),
+                  calories: detailed ? Number(calories) : 0,
+                },
+                detailed && meal,
+              );
+              setName("");
+              setProtein("");
+              setMeal(false);
+              setCalories("");
+            }}
+          >
+            <div className="weigh-in">
+              <Field label="Protein (g)">
                 <input
-                  value={name}
-                  placeholder="Lunch, a shake, or just the total"
-                  onChange={(e) => setName(e.target.value)}
+                  required
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  step="0.1"
+                  max="1000"
+                  value={protein}
+                  onChange={(e) => setProtein(e.target.value)}
                 />
               </Field>
-              <div className="form-grid">
-                <Field label="Protein (g)">
+              <Button variant="primary">Add entry</Button>
+            </div>
+            {detailed && (
+              <details>
+                <summary>Meal details</summary>
+                <Field label="Food or meal (optional)">
                   <input
-                    required
-                    type="number"
-                    min="0"
-                    max="1000"
-                    step="0.1"
-                    inputMode="decimal"
-                    value={protein}
-                    onChange={(e) => setProtein(e.target.value)}
+                    maxLength={120}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
                   />
                 </Field>
                 <Field label="Calories (optional)">
@@ -280,100 +213,116 @@ export function Nutrition({ state: s }: { state: State }) {
                     onChange={(e) => setCalories(e.target.value)}
                   />
                 </Field>
-              </div>
-              <label className="check-option">
-                <input
-                  type="checkbox"
-                  checked={meal}
-                  onChange={(e) => setMeal(e.target.checked)}
-                />
-                Save as a frequent meal
-              </label>
-              <Button variant="primary space-top">Add entry</Button>
-            </form>
-            <h3>Quick add</h3>
-            <p className="muted small">Estimated portions · editable</p>
-            <div className="meal-list">
-              {s.meals.map((m) => (
-                <div key={m.id}>
-                  <Button
-                    variant="secondary"
-                    onClick={() =>
-                      void change((s) => {
-                        s.nutrition.push({
-                          id: uid(),
-                          date,
-                          name: m.name,
-                          protein: m.protein,
-                          calories: m.calories,
-                        });
-                      }).catch(() => {})
-                    }
-                  >
-                    + {m.name}
-                    <small>{m.protein} g</small>
-                  </Button>
-                  <Button
-                    variant="icon ghost"
-                    aria-label={`Remove meal ${m.name}`}
-                    onClick={() =>
-                      void change((s) => {
-                        s.meals = s.meals.filter((x) => x.id !== m.id);
-                      }).catch(() => {})
-                    }
-                  >
-                    <Trash2 size={14} />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </Card>
-          <Card>
-            <SectionTitle
-              title={
-                date === localDay()
-                  ? "Today’s entries"
-                  : `Entries · ${formatDate(date)}`
-              }
-            />
-            {logs.length ? (
-              logs.map((l) => (
-                <div className="food-entry" key={l.id}>
-                  <div>
-                    <strong>{l.name}</strong>
-                    <small>
-                      {l.protein} g protein
-                      {l.calories ? ` · ${l.calories} kcal` : ""}
-                    </small>
-                  </div>
-                  <Button
-                    variant="icon ghost"
-                    aria-label={`Delete food entry ${l.name}`}
-                    onClick={() =>
-                      void change((s) => {
-                        s.nutrition = s.nutrition.filter((x) => x.id !== l.id);
-                      }).catch(() => {})
-                    }
-                  >
-                    <Trash2 size={16} />
-                  </Button>
-                </div>
-              ))
-            ) : (
-              <p className="muted">No entries yet.</p>
+                <label className="check-option">
+                  <input
+                    type="checkbox"
+                    checked={meal}
+                    onChange={(e) => setMeal(e.target.checked)}
+                  />
+                  Save as a frequent meal
+                </label>
+              </details>
             )}
-            <div className="divider" />
+          </form>
+          <Button variant="ghost" onClick={toggle}>
+            {detailed ? "Skip detailed food tracking" : "Enable meal details"}
+          </Button>
+        </Card>
+        <Card>
+          <SectionTitle title="Weight" />
+          <WeighIn s={s} />
+          {current && (
+            <div className="list-line">
+              <span>Latest · {formatDate(current.date)}</span>
+              <strong>
+                {fromKg(current.kg, s.profile.units)} {s.profile.units}
+              </strong>
+            </div>
+          )}
+          {avg && (
+            <div className="list-line">
+              <span>7-day average</span>
+              <strong>
+                {fromKg(avg, s.profile.units)} {s.profile.units}
+              </strong>
+            </div>
+          )}
+          {s.profile.targetKg && (
+            <div className="list-line">
+              <span>Target</span>
+              <strong>
+                {fromKg(s.profile.targetKg, s.profile.units)} {s.profile.units}
+              </strong>
+            </div>
+          )}
+          {trend.delta !== null && (
+            <small>
+              {trend.delta > 0 ? "+" : ""}
+              {fromKg(trend.delta, s.profile.units)} {s.profile.units} this week{" "}
+              {s.profile.targetKg &&
+                " · " + trend.direction + " relative to target"}
+            </small>
+          )}
+        </Card>
+      </div>
+      {logs.length > 0 && (
+        <Card>
+          <SectionTitle title={detailed ? "Food log" : "Protein entries"} />
+          {logs.map((l) => (
+            <div key={l.id} className="food-entry">
+              <div>
+                <strong>{l.name}</strong>
+                <small>
+                  {l.protein} g protein
+                  {detailed && l.calories ? " · " + l.calories + " kcal" : ""}
+                </small>
+              </div>
+              <Button
+                variant="icon ghost"
+                aria-label={"Delete food entry " + l.name}
+                onClick={() =>
+                  void change((s) => {
+                    s.nutrition = s.nutrition.filter((x) => x.id !== l.id);
+                  })
+                }
+              >
+                <Trash2 size={16} />
+              </Button>
+            </div>
+          ))}
+          {detailed && (calorieTotal > 0 || s.profile.calorieGoal) && (
             <Stat
-              label="CALORIES LOGGED"
+              label="Calories"
               value={calorieTotal}
               detail={
                 s.profile.calorieGoal
-                  ? `Optional goal: ${s.profile.calorieGoal} kcal`
-                  : "No calorie target set"
+                  ? "Goal · " + s.profile.calorieGoal + " kcal"
+                  : undefined
               }
             />
-          </Card>
-        </div>
+          )}
+        </Card>
+      )}
+      {s.meals.length > 0 && (
+        <details>
+          <summary>Frequent meals</summary>
+          {s.meals.map((m) => (
+            <div key={m.id} className="list-line">
+              {m.name}
+              <Button
+                variant="icon ghost"
+                aria-label={"Remove meal " + m.name}
+                onClick={() =>
+                  void change((s) => {
+                    s.meals = s.meals.filter((x) => x.id !== m.id);
+                  })
+                }
+              >
+                <Trash2 size={16} />
+              </Button>
+            </div>
+          ))}
+        </details>
       )}
       {goal && (
         <Modal title="Your nutrition goals" onClose={() => setGoal(false)}>
@@ -421,6 +370,14 @@ export function Nutrition({ state: s }: { state: State }) {
                 onChange={(e) => setTarget(e.target.value)}
               />
             </Field>
+            <a
+              className="text-button"
+              href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5477153/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Protein guidance · ISSN ↗
+            </a>
             <Button variant="primary">Save goals</Button>
           </form>
         </Modal>

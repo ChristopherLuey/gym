@@ -2,6 +2,14 @@
 
 This file records evidence, not assumed completion. The full acceptance contract remains in GOAL.md.
 
+## Guided workout and local storage revision — December 25, 2026
+
+- **Protect the log.** The active session has a dedicated IndexedDB record, with separate rows for completed sessions and equipment. Drafts keep the exact typed value. A revision check guards concurrent writes. A failed set save keeps the draft and offers a retry. Import and export share a 100 MB limit, with a recovery snapshot before migration or restore.
+- **Shorten the workout.** Timers reveal the next set automatically. The final set offers Save and Undo. The Busy action can defer the exercise for the day or change the remaining equipment. A persistent plan item ID prevents a split exercise adding sets on Repeat.
+- **Connect the rest of the app.** Today and the workout share a saved position. Plan tracks planned dates separately from actual workout dates. Machines lists scheduled equipment first. Progress compares matched lifts and shares daily weight entries with Nutrition.
+- **Verification.** The production build and 46 unit tests passed locally. The iPhone-sized Chromium full-rest check counted 25 clicks for Full Body A, excluding start, number entry and closing the summary. A stress test with 450 synthetic sessions preserved all 20 rapid decimal entries across Chromium and WebKit. Browser tests include failed storage, offline reload, swaps, backup recovery, accessibility and light/dark layouts.
+- **Limits.** iPhone checks use Playwright emulation. Installation and background behavior on physical iOS hardware remain unverified. Data stays local to each browser or installed instance.
+
 ## Training plan revision — October 24, 2026
 
 - Added barbell bench press, dumbbell curls/lateral raises, chest fly, reverse fly, and ab crunch equipment visuals. Cable assignments in the default plan are triceps-only.

@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect } from "vitest";
 import Dexie from "dexie";
 import {
   GymDB,
+  readState,
   encodeBackup,
   decodeBackup,
   restore,
@@ -60,7 +61,9 @@ describe("persistence and recovery", () => {
     expect(row?.value.schema).toBe(3);
     expect(row?.revision).toBe(0);
     expect(row?.value.profile.equipmentGroup).toBe("none");
-    expect(row?.value.active?.entries[0].setup.seat).toBe("Legacy seat");
+    expect((await readState(upgraded))?.active?.entries[0].setup.seat).toBe(
+      "Legacy seat",
+    );
     expect(row?.value.measurements).toEqual([]);
   });
   it("rolls back both tables if a storage failure interrupts an import", async () => {

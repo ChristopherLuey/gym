@@ -100,11 +100,22 @@ export const setSchema = z.object({
   rir: z.number().min(0).max(10).nullable(),
   kind: z.enum(["work", "warmup"]),
   done: z.boolean(),
+  // No entry yet is distinct from an intentional unloaded set.
+  unloaded: z.boolean().optional(),
+  edited: z.boolean().optional(),
+  draft: z
+    .object({
+      weight: z.string().max(16),
+      reps: z.string().max(8),
+      units: z.enum(["lb", "kg"]),
+    })
+    .optional(),
 });
 export const entrySchema = z.object({
   id,
   exerciseId: id,
   exerciseName: text,
+  slotId: id.optional(),
   muscles: z.array(text),
   machineId: text,
   machineName: text,
@@ -122,6 +133,18 @@ export const entrySchema = z.object({
 export const workoutSchema = z.object({
   id,
   programId: text,
+  // undefined means legacy calendar matching, null is an extra workout.
+  plannedDate: day.nullable().optional(),
+  pausedRest: num.optional(),
+  undo: z
+    .object({
+      entryId: id,
+      setId: id,
+      changed: z.array(
+        z.object({ id, kg: num, unloaded: z.boolean().optional() }),
+      ),
+    })
+    .optional(),
   name: text,
   started: timestamp,
   finished: timestamp.nullable(),
@@ -209,6 +232,9 @@ export const localDay = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 export const fromKg = (kg: number, unit: Profile["units"]) =>
   Math.round(kg * (unit === "lb" ? 2.2046226218 : 1) * 10) / 10;
+// Working loads can include fractional plates. Keep bodyweight at one decimal.
+export const loadFromKg = (kg: number, unit: Profile["units"]) =>
+  Math.round(kg * (unit === "lb" ? 2.2046226218 : 1) * 100) / 100;
 export const toKg = (value: number, unit: Profile["units"]) =>
   value / (unit === "lb" ? 2.2046226218 : 1);
 export const repTarget = (min: number, max: number) =>

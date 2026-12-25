@@ -17,12 +17,12 @@ import {
   type Entry,
   type WorkoutSet,
   uid,
-  fromKg,
+  loadFromKg,
   toKg,
   formatDate,
   repTarget,
 } from "./model";
-import { change } from "./db";
+import { change, changeActive } from "./db";
 import {
   duration,
   newEntry,
@@ -36,6 +36,10 @@ import {
 import { Button, Card, Field, Heading, Modal, Stat, Empty } from "./ui";
 import { ExerciseDetail } from "./Programs";
 import { GuidedWorkout } from "./GuidedWorkout";
+import { Swap } from "./Swap";
+import { initialDraft, parseDraft, pauseOrResume, pending } from "./guide";
+import { defaultMachine } from "./equipment";
+import { nextProgram } from "./logic";
 import { WorkoutHeader } from "./WorkoutHeader";
 const clock = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -50,7 +54,8 @@ export function WorkoutSummary({
   workout: WorkoutType;
   onClose: () => void;
 }) {
-  const prs = records(s, w);
+  const prs = records(s, w).filter((r) => !r.first);
+  const next = nextProgram(s);
   return (
     <Modal title="Workout saved" onClose={onClose}>
       <div className="summary-hero">
@@ -68,7 +73,7 @@ export function WorkoutSummary({
         <Stat
           label={`Volume · ${s.profile.units}`}
           value={Math.round(
-            fromKg(volume(w), s.profile.units),
+            loadFromKg(volume(w), s.profile.units),
           ).toLocaleString()}
         />
       </div>
@@ -80,37 +85,37 @@ export function WorkoutSummary({
               {r.first ? "First recorded best" : "New load record"} · {r.name}
             </strong>
             <small>
-              {r.machine} · {fromKg(r.kg, s.profile.units)} {s.profile.units}
+              {r.machine} · {loadFromKg(r.kg, s.profile.units)}{" "}
+              {s.profile.units}
             </small>
           </div>
         </div>
       ))}
-      <h3>Your session</h3>
-      {w.entries.map((e) => (
-        <div className="summary-entry" key={e.id}>
-          <strong>{e.exerciseName}</strong>
-          <small>{e.machineName}</small>
-          <p>
-            {e.sets
-              .filter((s) => s.done)
-              .map(
-                (set) =>
-                  `${fromKg(set.kg, s.profile.units)} × ${set.reps}${set.kind === "warmup" ? " (warm-up)" : ""}`,
-              )
-              .join(" / ") || "No sets completed"}
-          </p>
-          {Object.values(e.setup).some(Boolean) && (
-            <small>
-              Setup:{" "}
-              {Object.entries(e.setup)
-                .filter(([, v]) => v)
-                .map(([k, v]) => `${k}: ${v}`)
-                .join(" · ")}
-            </small>
-          )}
+      {next && (
+        <div className="list-line">
+          <strong>Next · {next.program.name}</strong>
+          <span>{formatDate(next.date.getTime())}</span>
         </div>
-      ))}
-      {w.notes && <p className="note">{w.notes}</p>}
+      )}
+      <details>
+        <summary>Your session</summary>
+        {w.entries.map((e) => (
+          <div className="summary-entry" key={e.id}>
+            <strong>{e.exerciseName}</strong>
+            <small>{e.machineName}</small>
+            <p>
+              {e.sets
+                .filter((s) => s.done)
+                .map(
+                  (set) =>
+                    `${loadFromKg(set.kg, s.profile.units)} × ${set.reps}${set.kind === "warmup" ? " (warm-up)" : ""}`,
+                )
+                .join(" / ") || "No sets completed"}
+            </p>
+          </div>
+        ))}
+        {w.notes && <p className="note">{w.notes}</p>}
+      </details>
       <Button variant="primary full" onClick={onClose}>
         Done
       </Button>
@@ -130,21 +135,31 @@ export function Workout({
   const [now, setNow] = useState(Date.now()),
     [editing, setEditing] = useState(false),
     [replacement, setReplacement] = useState<string | null>(null),
-    [replaceMachine, setReplaceMachine] = useState(""),
-    [replaceExercise, setReplaceExercise] = useState(""),
     [exercise, setExercise] = useState<string | null>(null),
     [add, setAdd] = useState(false),
     [addId, setAddId] = useState(s.exercises[0].id),
     [confirm, setConfirm] = useState<"finish" | "discard" | null>(null),
     [notice, setNotice] = useState("");
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
-  const mutate = (fn: (w: WorkoutType) => void) =>
-    void change((s) => {
-      if (s.active) fn(s.active);
-    }).catch(() => {});
+    const deadline = w?.restUntil;
+    if (!deadline || w?.pausedAt !== null) return;
+    const tick = () => {
+      setNow(Date.now());
+      if (Date.now() >= deadline) clearInterval(id);
+    };
+    const id = setInterval(tick, 500);
+    tick();
+    document.addEventListener("visibilitychange", tick);
+    window.addEventListener("pageshow", tick);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("pageshow", tick);
+    };
+  }, [w?.restUntil, w?.pausedAt]);
+  const mutate = (fn: (w: WorkoutType) => void) => {
+    if (w) void changeActive(w.id, fn).catch(() => {});
+  };
   const edit = (id: string, fn: (e: Entry) => void) =>
     mutate((w) => {
       const e = w.entries.find((e) => e.id === id);
@@ -175,36 +190,44 @@ export function Workout({
     ),
     total = w.entries.reduce((n, e) => n + e.sets.length, 0),
     restRemaining = (w.restUntil ?? 0) - now;
-  const replace = async () => {
-    const original = w.entries.find((e) => e.id === replacement);
-    if (!original) return;
-    await change((s) => {
-      if (!s.active) return;
-      const old = s.active.entries.find((e) => e.id === original.id)!;
-      const remaining = old.sets.filter((s) => !s.done).length;
-      const replacementEntry = newEntry(s, {
-        id: uid(),
-        exerciseId: replaceExercise,
-        machineId: replaceMachine,
-        sets: Math.max(remaining, 1),
-        min: old.min,
-        max: old.max,
-        rest: old.rest,
+  const selected = w.entries.find((e) => e.id === replacement);
+  const finish = async (save: boolean) => {
+    try {
+      await change((s) => {
+        if (s.active?.id !== w.id)
+          throw Error("This session is no longer active.");
+        if (save) {
+          const session = s.active;
+          if (
+            session.entries.some((e) =>
+              e.sets.some((set) => set.done && set.draft),
+            )
+          )
+            throw Error("Check edited weights and reps before saving.");
+          if (!session.entries.some((e) => e.sets.some((x) => x.done)))
+            throw Error("Complete at least one set.");
+          session.finished = Date.now();
+          if (session.pausedAt !== null)
+            session.pausedMs += Math.max(
+              0,
+              session.finished - session.pausedAt,
+            );
+          session.pausedAt = session.restUntil = null;
+          delete session.pausedRest;
+          delete session.undo;
+          delete session.guide;
+          for (const entry of session.entries)
+            for (const set of entry.sets) delete set.draft;
+          s.history.push(session);
+        }
+        s.active = null;
       });
-      replacementEntry.targetSets = Math.max(remaining, 1);
-      replacementEntry.sets = replacementEntry.sets.slice(
-        0,
-        Math.max(remaining, 1),
-      );
-      const index = s.active.entries.indexOf(old);
-      if (old.sets.some((s) => s.done)) {
-        old.sets = old.sets.filter((s) => s.done);
-        s.active.entries.splice(index + 1, 0, replacementEntry);
-      } else s.active.entries.splice(index, 1, replacementEntry);
-      s.active.guide = { entryId: replacementEntry.id, stage: "train" };
-      s.active.restUntil = null;
-    });
-    setReplacement(null);
+      setConfirm(null);
+      navigate("Today");
+      if (save) showWorkout(w.id);
+    } catch {
+      setConfirm(null);
+    }
   };
   return (
     <>
@@ -215,17 +238,7 @@ export function Workout({
             done={done}
             total={total}
             paused={w.pausedAt !== null}
-            onPause={() =>
-              mutate((w) => {
-                if (w.pausedAt !== null) {
-                  w.pausedMs += Date.now() - w.pausedAt;
-                  w.pausedAt = null;
-                } else {
-                  w.pausedAt = Date.now();
-                  w.restUntil = null;
-                }
-              })
-            }
+            onPause={() => mutate((w) => pauseOrResume(w))}
           />
           <div className="row workout-editor-actions">
             <Button
@@ -278,9 +291,8 @@ export function Workout({
                         <button
                           className="text-button machine-switch"
                           onClick={() => {
-                            setReplacement(e.id);
-                            setReplaceMachine(e.machineId);
-                            setReplaceExercise(e.exerciseId);
+                            if (pending(e)) setReplacement(e.id);
+                            else setNotice("All sets are complete.");
                           }}
                         >
                           {e.machineName}
@@ -302,9 +314,8 @@ export function Workout({
                       <button
                         className="text-button"
                         onClick={() => {
-                          setReplacement(e.id);
-                          setReplaceMachine(e.machineId);
-                          setReplaceExercise(e.exerciseId);
+                          if (pending(e)) setReplacement(e.id);
+                          else setNotice("All sets are complete.");
                         }}
                       >
                         Machine occupied?
@@ -317,7 +328,7 @@ export function Workout({
                           {working(prior)
                             .map(
                               (set) =>
-                                `${fromKg(set.kg, s.profile.units)} × ${set.reps}`,
+                                `${loadFromKg(set.kg, s.profile.units)} × ${set.reps}`,
                             )
                             .join(" / ")}{" "}
                           {s.profile.units}
@@ -349,35 +360,47 @@ export function Workout({
                         >
                           {set.kind === "warmup" ? "W" : i + 1}
                         </button>
-                        <input
-                          aria-label={`${e.exerciseName} set ${i + 1} weight`}
-                          inputMode="decimal"
-                          type="number"
-                          min="0"
-                          max="2000"
-                          step="0.1"
-                          value={fromKg(set.kg, s.profile.units)}
-                          onChange={(v) => {
-                            const n = Number(v.target.value);
-                            if (n >= 0 && n <= 2000)
-                              editSet(e.id, set.id, {
-                                kg: toKg(n, s.profile.units),
+                        {(["weight", "reps"] as const).map((key) => (
+                          <input
+                            key={key + s.profile.units + e.decision}
+                            aria-label={
+                              e.exerciseName + " set " + (i + 1) + " " + key
+                            }
+                            inputMode={key === "weight" ? "decimal" : "numeric"}
+                            maxLength={key === "weight" ? 7 : 3}
+                            placeholder="—"
+                            defaultValue={
+                              initialDraft(set, s.profile.units)[key]
+                            }
+                            onFocus={(ev) => ev.target.select()}
+                            onChange={(ev) => {
+                              const value = ev.target.value;
+                              edit(e.id, (entry) => {
+                                const current = entry.sets.find(
+                                  (x) => x.id === set.id,
+                                )!;
+                                const draft = {
+                                  ...initialDraft(current, s.profile.units),
+                                  [key]: value,
+                                };
+                                const valid = parseDraft(draft);
+                                if (valid) {
+                                  Object.assign(current, valid, {
+                                    unloaded: false,
+                                    edited: true,
+                                  });
+                                  delete current.draft;
+                                } else current.draft = draft;
                               });
-                          }}
-                        />
-                        <input
-                          aria-label={`${e.exerciseName} set ${i + 1} reps`}
-                          inputMode="numeric"
-                          type="number"
-                          min="0"
-                          max="200"
-                          value={set.reps}
-                          onChange={(v) => {
-                            const n = Number(v.target.value);
-                            if (Number.isInteger(n) && n >= 0 && n <= 200)
-                              editSet(e.id, set.id, { reps: n });
-                          }}
-                        />
+                            }}
+                            onBlur={(ev) => {
+                              if (!ev.target.value)
+                                setNotice(
+                                  "Enter weight and reps, including zero for an unloaded set.",
+                                );
+                            }}
+                          />
+                        ))}
                         <input
                           aria-label={`${e.exerciseName} set ${i + 1} RIR`}
                           inputMode="numeric"
@@ -385,7 +408,7 @@ export function Workout({
                           min="0"
                           max="10"
                           placeholder="—"
-                          value={set.rir ?? ""}
+                          defaultValue={set.rir ?? ""}
                           onChange={(v) => {
                             const n =
                               v.target.value === ""
@@ -401,19 +424,31 @@ export function Workout({
                           aria-label={`${set.done ? "Uncheck" : "Complete"} ${e.exerciseName} set ${i + 1}`}
                           aria-pressed={set.done}
                           onClick={() => {
-                            if (!set.done && !set.reps) {
-                              setNotice(
-                                "Enter at least one repetition before completing a set.",
-                              );
-                              return;
-                            }
                             mutate((w) => {
                               const current = w.entries
                                 .find((x) => x.id === e.id)!
                                 .sets.find((x) => x.id === set.id)!;
-                              current.done = !current.done;
-                              if (current.done)
-                                w.restUntil = Date.now() + e.rest * 1000;
+                              if (
+                                !current.done &&
+                                (!current.reps ||
+                                  current.draft ||
+                                  current.unloaded)
+                              ) {
+                                setNotice(
+                                  "Enter weight and reps before completing a set.",
+                                );
+                                return;
+                              }
+                              if (current.done === set.done)
+                                current.done = !current.done;
+                              delete w.undo;
+                              w.guide = { entryId: e.id, stage: "train" };
+                              w.restUntil =
+                                current.done &&
+                                e.rest &&
+                                w.entries.some(pending)
+                                  ? Date.now() + e.rest * 1000
+                                  : null;
                             });
                           }}
                         >
@@ -441,6 +476,7 @@ export function Workout({
                             e.sets.push({
                               id: uid(),
                               kg: last?.kg ?? 0,
+                              unloaded: last?.unloaded ?? !last,
                               reps:
                                 e.min === e.max ? e.min : (last?.reps ?? e.min),
                               rir: null,
@@ -463,6 +499,7 @@ export function Workout({
                             e.sets.unshift({
                               id: uid(),
                               kg: 0,
+                              unloaded: true,
                               reps: 10,
                               rir: null,
                               kind: "warmup",
@@ -519,14 +556,17 @@ export function Workout({
                                   e.decision = "accepted";
                                   e.suggestionKg = recommendation.kg;
                                   e.sets.forEach((set) => {
-                                    if (!set.done && set.kind === "work")
+                                    if (!set.done && set.kind === "work") {
                                       set.kg = recommendation.kg ?? set.kg;
+                                      set.unloaded = false;
+                                      delete set.draft;
+                                    }
                                   });
                                 })
                               }
                             >
                               {recommendation.increase ? "Try" : "Keep"}{" "}
-                              {fromKg(recommendation.kg!, s.profile.units)}{" "}
+                              {loadFromKg(recommendation.kg!, s.profile.units)}{" "}
                               {s.profile.units}
                             </Button>
                             <Button
@@ -560,7 +600,7 @@ export function Workout({
                       </Field>
                       <Field label="Exercise notes">
                         <textarea
-                          value={e.notes}
+                          defaultValue={e.notes}
                           onChange={(v) => {
                             const value = v.target.value;
                             edit(e.id, (e) => {
@@ -574,7 +614,7 @@ export function Workout({
                           type="number"
                           min="0"
                           max="900"
-                          value={e.rest}
+                          defaultValue={e.rest}
                           onChange={(v) => {
                             const n = Number(v.target.value);
                             if (n >= 0 && n <= 900)
@@ -611,7 +651,7 @@ export function Workout({
               <Card>
                 <Field label="Workout notes">
                   <textarea
-                    value={w.notes}
+                    defaultValue={w.notes}
                     placeholder="How did the session feel?"
                     onChange={(e) => {
                       const value = e.target.value;
@@ -649,7 +689,7 @@ export function Workout({
               </Card>
             </aside>
           </div>
-          {w.restUntil !== null && (
+          {restRemaining > 0 && (
             <div
               className={`rest-timer ${restRemaining <= 0 ? "ready" : ""}`}
               role="status"
@@ -689,17 +729,14 @@ export function Workout({
       ) : (
         <GuidedWorkout
           state={s}
-          now={now}
+          now={Math.max(now, Date.now())}
           onEdit={() => {
             setEditing(true);
             window.scrollTo(0, 0);
           }}
-          onReplace={(id) => {
-            const e = w.entries.find((e) => e.id === id)!;
-            setReplacement(id);
-            setReplaceMachine(e.machineId);
-            setReplaceExercise(e.exerciseId);
-          }}
+          onReplace={setReplacement}
+          onSave={() => finish(true)}
+          onLeave={() => navigate("Today")}
           onFinish={() => setConfirm("finish")}
           onDiscard={() => setConfirm("discard")}
         />
@@ -711,46 +748,8 @@ export function Workout({
           onClose={() => setExercise(null)}
         />
       )}
-      {replacement && (
-        <Modal
-          title="Find your next setup"
-          onClose={() => setReplacement(null)}
-        >
-          <p>Completed sets keep their original machine.</p>
-          <Field label="Exercise">
-            <select
-              value={replaceExercise}
-              onChange={(e) => setReplaceExercise(e.target.value)}
-            >
-              {s.exercises
-                .filter((e) => !e.archived || e.id === replaceExercise)
-                .map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name}
-                  </option>
-                ))}
-            </select>
-          </Field>
-          <Field label="Replacement machine">
-            <select
-              value={replaceMachine}
-              onChange={(e) => setReplaceMachine(e.target.value)}
-            >
-              <option value="">Unassigned / bodyweight</option>
-              {s.machines
-                .filter((m) => !m.archived)
-                .map((m) => (
-                  <option value={m.id} key={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-            </select>
-          </Field>
-          <p className="note">Loads differ between machines.</p>
-          <Button variant="primary" onClick={() => void replace()}>
-            Use this setup
-          </Button>
-        </Modal>
+      {selected && (
+        <Swap s={s} entry={selected} onClose={() => setReplacement(null)} />
       )}
       {add && (
         <Modal title="Add an exercise" onClose={() => setAdd(false)}>
@@ -768,12 +767,12 @@ export function Workout({
           <Button
             variant="primary"
             onClick={async () => {
-              await change((s) => {
-                s.active?.entries.push(
+              await changeActive(w.id, (workout) => {
+                workout.entries.push(
                   newEntry(s, {
                     id: uid(),
                     exerciseId: addId,
-                    machineId: "",
+                    machineId: defaultMachine(s, addId),
                     sets: 4,
                     min: 10,
                     max: 10,
@@ -809,24 +808,7 @@ export function Workout({
             <Button
               variant={confirm === "finish" ? "primary" : "danger"}
               disabled={confirm === "finish" && !done}
-              onClick={async () => {
-                const id = w.id;
-                await change((s) => {
-                  if (!s.active) return;
-                  if (confirm === "finish") {
-                    s.active.finished = Date.now();
-                    if (s.active.pausedAt)
-                      s.active.pausedMs += Date.now() - s.active.pausedAt;
-                    s.active.pausedAt = null;
-                    s.active.restUntil = null;
-                    s.history.push(s.active);
-                  }
-                  s.active = null;
-                });
-                setConfirm(null);
-                navigate("Today");
-                if (confirm === "finish") showWorkout(id);
-              }}
+              onClick={() => void finish(confirm === "finish")}
             >
               {confirm === "finish" ? "Save workout" : "Discard session"}
             </Button>

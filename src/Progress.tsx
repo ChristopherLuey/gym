@@ -17,17 +17,25 @@ import {
   ArrowLeft,
   ChevronDown,
 } from "lucide-react";
-import { type State, fromKg, formatDate, localDay, uid } from "./model";
+import {
+  type State,
+  fromKg,
+  loadFromKg,
+  formatDate,
+  localDay,
+  uid,
+} from "./model";
 import {
   volume,
   setCount,
   machineStats,
   working,
-  records,
+  recordTimeline,
   plannedCompletion,
   trainingFrequency,
 } from "./logic";
 import { change } from "./db";
+import { WeighIn } from "./Nutrition";
 import { MachineVisual } from "./MachineVisual";
 import { Button, Card, Field, Heading, SectionTitle, Stat, Modal } from "./ui";
 type Point = { label: string; value: number };
@@ -45,7 +53,7 @@ function Chart({
     <div
       className="chart"
       role="img"
-      aria-label={`${label}. ${data.map((p) => `${p.label}: ${Math.round(p.value * 10) / 10}`).join("; ")}`}
+      aria-label={`${label}. ${data.map((p) => `${p.label}: ${p.value}`).join("; ")}`}
     >
       <ResponsiveContainer width="100%" height={210}>
         {bar ? (
@@ -187,7 +195,7 @@ export default function Progress({
     string,
     { exerciseId: string; machineId: string; label: string }
   >();
-  history
+  s.history
     .slice()
     .reverse()
     .forEach((w) =>
@@ -214,6 +222,19 @@ export default function Progress({
     ? selection
     : ([...combinations.keys()][0] ?? "");
   const selected = combinations.get(selectedKey);
+  const sameReps = history
+    .slice()
+    .reverse()
+    .flatMap((w) =>
+      w.entries
+        .filter(
+          (e) =>
+            e.exerciseId === selected?.exerciseId &&
+            e.machineId === selected?.machineId,
+        )
+        .flatMap(working),
+    )
+    .at(0)?.reps;
   const strengthData = history.flatMap((w) => {
     const sets = w.entries
       .filter(
@@ -221,12 +242,16 @@ export default function Progress({
           e.exerciseId === selected?.exerciseId &&
           e.machineId === selected?.machineId,
       )
-      .flatMap(working);
+      .flatMap(working)
+      .filter((set) => set.reps === sameReps);
     return sets.length
       ? [
           {
             label: formatDate(w.finished!),
-            value: fromKg(Math.max(...sets.map((s) => s.kg)), s.profile.units),
+            value: loadFromKg(
+              Math.max(...sets.map((s) => s.kg)),
+              s.profile.units,
+            ),
           },
         ]
       : [];
@@ -239,15 +264,16 @@ export default function Progress({
       ),
     ),
   );
-  const pbs = useMemo(
-    () =>
-      history
-        .flatMap((w) => records(s, w).map((r) => ({ ...r, date: w.finished! })))
-        .reverse(),
-    [s, range],
+  const pbs = useMemo(() => recordTimeline(s), [s.history]).filter(
+    (p) => p.date >= since,
   );
   const chartData = chart === "Strength" ? strengthData : weightData;
   const latest = chartData.at(-1);
+  const previousPoint = chartData.at(-2);
+  const delta =
+    previousPoint && latest
+      ? Number((latest.value - previousPoint.value).toFixed(2))
+      : null;
   const workoutRows = (limit?: number) =>
     history
       .slice()
@@ -306,17 +332,6 @@ export default function Progress({
       )}
       {tab === "Overview" && (
         <>
-          <Card className="progress-summary">
-            <Stat label="Workouts" value={history.length} />
-            <Stat
-              label="Sets"
-              value={history.reduce((n, w) => n + setCount(w), 0)}
-            />
-            <Stat
-              label="New records"
-              value={pbs.filter((r) => !r.first).length}
-            />
-          </Card>
           <Card className="progress-main-chart">
             <div className="progress-chart-switch" aria-label="Chart">
               {["Strength", "Bodyweight"].map((name) => (
@@ -349,31 +364,74 @@ export default function Progress({
                   <span>{s.profile.units}</span>
                 </strong>
                 <small>
-                  {chart === "Strength" ? "Heaviest set" : "Latest weight"} ·{" "}
-                  {latest.label}
+                  {chart === "Strength"
+                    ? "Best at " + sameReps + " reps"
+                    : "Latest weight"}{" "}
+                  · {latest.label} ·{" "}
+                  {delta === null
+                    ? "Baseline"
+                    : (delta > 0 ? "+" : "") +
+                      delta +
+                      " " +
+                      s.profile.units +
+                      " vs. last"}
                 </small>
               </div>
             )}
-            <Chart
-              data={chartData}
-              label={`${chart === "Strength" ? "Heaviest working set" : "Bodyweight"} (${s.profile.units})`}
-            />
-          </Card>
-          <Card className="progress-workouts">
-            <SectionTitle
-              title="Recent workouts"
-              extra={
-                <Button variant="ghost" onClick={() => setTab("History")}>
-                  History <ArrowUpRight size={16} aria-hidden="true" />
-                </Button>
-              }
-            />
-            {history.length ? (
-              workoutRows(3)
+            {chartData.length > 0 ? (
+              <Chart
+                data={chartData}
+                label={`${chart === "Strength" ? "Heaviest working set" : "Bodyweight"} (${s.profile.units})`}
+              />
             ) : (
-              <p className="muted small">No workouts yet</p>
+              <div className="first-log">
+                {chart === "Strength" ? (
+                  <>
+                    <p>
+                      {s.history.length
+                        ? "No matching sets in this period"
+                        : "No workouts yet"}
+                    </p>
+                    <a
+                      className="button secondary"
+                      href={s.active ? "#Workout" : "#Today"}
+                    >
+                      {s.active ? "Resume workout" : "View today’s plan"}
+                    </a>
+                  </>
+                ) : (
+                  <small>No weigh-ins in this period</small>
+                )}
+              </div>
             )}
+            {chart === "Bodyweight" && <WeighIn s={s} />}
           </Card>
+          {!!s.history.length && (
+            <Card className="progress-week">
+              <span>This week</span>
+              <strong>
+                {matched}/{target} planned
+                {extra > 0 ? " · " + extra + " extra" : ""}
+              </strong>
+            </Card>
+          )}
+          {s.history.length > 0 && (
+            <Card className="progress-workouts">
+              <SectionTitle
+                title="Recent workouts"
+                extra={
+                  <Button variant="ghost" onClick={() => setTab("History")}>
+                    History <ArrowUpRight size={16} aria-hidden="true" />
+                  </Button>
+                }
+              />
+              {history.length ? (
+                workoutRows(3)
+              ) : (
+                <p className="muted small">No workouts yet</p>
+              )}
+            </Card>
+          )}
           <details
             className="progress-details"
             open={detailsOpen}
@@ -392,20 +450,20 @@ export default function Progress({
                   Machine usage <ArrowUpRight size={18} aria-hidden="true" />
                 </Button>
                 <Card>
-                  <SectionTitle title="Personal records" />
+                  <SectionTitle title="Records and baselines" />
                   {pbs.length ? (
                     pbs.slice(0, 8).map((r, i) => (
                       <div className="record" key={i}>
-                        <Trophy size={16} />
+                        {!r.first && <Trophy size={16} />}
                         <div>
                           <strong>{r.name}</strong>
                           <small>
                             {r.machine} · {formatDate(r.date)}
-                            {r.first ? " · First recorded best" : ""}
+                            {r.first ? " · Baseline" : ""}
                           </small>
                         </div>
                         <b>
-                          {fromKg(r.kg, s.profile.units)}
+                          {loadFromKg(r.kg, s.profile.units)}
                           <small>{s.profile.units}</small>
                         </b>
                       </div>
@@ -513,7 +571,7 @@ export default function Progress({
                     .slice(0, 3)
                     .map((p, i) => (
                       <p className="accent small" key={i}>
-                        {p.name}: {fromKg(p.kg, s.profile.units)}{" "}
+                        {p.name}: {loadFromKg(p.kg, s.profile.units)}{" "}
                         {s.profile.units} load record · {formatDate(p.date)}
                       </p>
                     ))}

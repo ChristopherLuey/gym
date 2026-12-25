@@ -24,8 +24,17 @@ async function onboard(page: Page) {
   await page.getByRole("button", { name: "Get started" }).click();
   await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
 }
+async function editor(page: Page) {
+  await page.getByRole("button", { name: "Workout plan", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Edit workout", exact: true })
+    .click();
+}
 async function nav(page: Page, name: string) {
-  if (name === "Programs" || name === "Nutrition") {
+  if (name === "Programs") name = "Plan";
+
+  if (name === "Nutrition") {
     await page.getByRole("button", { name: "More", exact: true }).click();
     await page
       .getByRole("dialog")
@@ -52,6 +61,7 @@ test("onboarding units, equipment grouping, direct machine access and exercise n
   await expect(page.getByLabel("Current weight (kg)")).toHaveValue("61.2");
   await expect(page.getByLabel("Target weight (kg)")).toHaveValue("65.8");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByText("Equipment and session length").click();
   await page.getByLabel("Organize machines by (optional)").selectOption("area");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: "Get started" }).click();
@@ -59,8 +69,9 @@ test("onboarding units, equipment grouping, direct machine access and exercise n
   await expect(
     page.getByRole("dialog", { name: "Bench & barbell", exact: true }),
   ).toBeVisible();
-  await expect(page).toHaveURL(/#Machines\?machine=m-bench$/);
+  await expect(page.locator(".day")).toBeVisible();
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await nav(page, "Machines");
   await page.getByRole("button", { name: "Filters & groups" }).click();
   await expect(page.getByLabel("Group machines by")).toHaveValue("area");
   await page.getByLabel("Group machines by").selectOption("type");
@@ -119,7 +130,7 @@ test("onboarding, full workout lifecycle, replacement, history and offline", asy
     .getByRole("button", { name: "Start workout", exact: true })
     .click();
   const card = page.locator(".live-exercise").first();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await editor(page);
   const ex = await card.locator("h2").innerText();
   await card.locator("summary").click();
   await card
@@ -150,7 +161,7 @@ test("onboarding, full workout lifecycle, replacement, history and offline", asy
   ).toBeVisible();
   await page.getByRole("button", { name: "Skip", exact: true }).click();
   await page.reload();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await editor(page);
   await expect(
     page.getByLabel(`${ex} set 1 weight`, { exact: true }),
   ).toHaveValue("50");
@@ -207,8 +218,11 @@ test("onboarding, full workout lifecycle, replacement, history and offline", asy
   await card
     .getByRole("button", { name: "Machine occupied?", exact: true })
     .click();
-  await page.getByLabel("Replacement machine").selectOption("m-press");
-  await page.getByRole("button", { name: "Use this setup" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Incline chest press/i })
+    .first()
+    .click();
   await expect(
     page.locator(".live-exercise").first().locator(".set-row"),
   ).toHaveCount(1);
@@ -230,8 +244,10 @@ test("onboarding, full workout lifecycle, replacement, history and offline", asy
     .getByRole("button", { name: "Machine occupied?", exact: true })
     .click();
   await page.getByLabel("Exercise", { exact: true }).selectOption("dbpress");
-  await page.getByLabel("Replacement machine").selectOption("m-dumbbell");
-  await page.getByRole("button", { name: "Use this setup" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /Dumbbells/i })
+    .click();
   await expect(replacement.locator("h2")).toHaveText(ex);
   const alternative = page.locator(".live-exercise").nth(2);
   await expect(alternative.locator("h2")).toHaveText("Incline dumbbell press");
@@ -254,9 +270,7 @@ test("onboarding, full workout lifecycle, replacement, history and offline", asy
   await expect(
     page.getByRole("heading", { name: "Workout saved" }),
   ).toBeVisible();
-  await expect(
-    page.getByText("First recorded best", { exact: false }).first(),
-  ).toBeVisible();
+  await expect(page.locator("dialog .record")).toHaveCount(0);
   await page.getByRole("button", { name: "Done" }).click();
   await nav(page, "Progress");
   await expect(page.getByLabel("Exercise and machine")).toHaveValue(
@@ -289,7 +303,10 @@ test("onboarding, full workout lifecycle, replacement, history and offline", asy
   await expect(page.getByRole("heading", { name: "Progress" })).toBeVisible();
   await nav(page, "Today");
   await page.getByRole("button", { name: "Repeat last workout" }).click();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await expect(page.getByLabel("Sets complete", { exact: true })).toHaveText(
+    "0/24",
+  );
+  await editor(page);
   await expect(
     page
       .locator(".live-exercise")
@@ -305,31 +322,29 @@ test("skipping weight and equipment keeps onboarding usable and assignments hone
 }) => {
   await page.goto("./");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Skip machine setup", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByText("Equipment and session length").click();
+  await page.getByRole("button", { name: "Skip machine setup" }).click();
   await page.getByRole("button", { name: "Get started" }).click();
   await expect(page.locator(".exercise-preview").first()).toContainText(
-    "Choose equipment",
+    "Bench & barbell",
   );
   await nav(page, "Machines");
   await expect(
-    page.getByRole("heading", { name: "No machines found" }),
+    page.getByRole("heading", { name: "Bench & barbell" }),
   ).toBeVisible();
   await nav(page, "Today");
   await page
     .getByRole("button", { name: "Start workout", exact: true })
     .click();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await editor(page);
   await expect(
     page
       .locator(".live-exercise")
       .first()
-      .getByRole("button", { name: "Choose equipment", exact: true }),
+      .getByRole("button", { name: "Bench & barbell", exact: true }),
   ).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await editor(page);
   await expect(page.locator(".live-exercise")).toHaveCount(6);
 });
 test("machine creation, program assignment, nutrition, theme and backups", async ({
@@ -340,9 +355,9 @@ test("machine creation, program assignment, nutrition, theme and backups", async
   await expect(page.getByRole("button", { name: /^Edit / })).toHaveCount(0);
   await page.getByRole("button", { name: "Add machine", exact: true }).click();
   await page.getByLabel("Machine name").fill("Chest press near mirrors");
+  await page.getByText("More details", { exact: true }).click();
   await page.getByLabel("Gym area", { exact: true }).fill("Chest corner");
-  await page.getByLabel("Seat position").fill("3");
-  await page.getByLabel("Pad position").fill("2");
+  await expect(page.getByLabel("Seat position")).toHaveCount(0);
   await page
     .getByLabel("Machine photo (optional)")
     .setInputFiles("public/icon-192.png");
@@ -357,12 +372,7 @@ test("machine creation, program assignment, nutrition, theme and backups", async
     .getByRole("button", { name: "View Chest press near mirrors", exact: true })
     .click();
   await expect(page.getByRole("button", { name: /^Edit / })).toHaveCount(0);
-  await expect(
-    page.locator(".list-line").filter({ hasText: "Seat position" }),
-  ).toHaveText("Seat position3");
-  await expect(
-    page.locator(".list-line").filter({ hasText: "Pad position" }),
-  ).toHaveText("Pad position2");
+  await expect(page.getByText("No saved settings.")).toHaveCount(0);
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   await page
     .getByRole("button", {
@@ -380,14 +390,12 @@ test("machine creation, program assignment, nutrition, theme and backups", async
     .selectOption({ label: "Chest press near mirrors" });
   await page.getByRole("button", { name: "Save program" }).click();
   await nav(page, "Today");
-  await expect(
-    page.getByText("Chest press near mirrors · 4 × 10"),
-  ).toBeVisible();
+  await expect(page.getByText("Chest press near mirrors")).toBeVisible();
   await page
     .getByRole("button", { name: "Start workout", exact: true })
     .click();
   const first = page.locator(".live-exercise").first();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await editor(page);
   await first
     .getByLabel("Bench press set 1 weight", { exact: true })
     .fill("40");
@@ -400,13 +408,15 @@ test("machine creation, program assignment, nutrition, theme and backups", async
   await page.getByRole("button", { name: "Skip", exact: true }).click();
   await page.getByRole("button", { name: "Finish", exact: true }).click();
   await page.getByRole("button", { name: "Save workout", exact: true }).click();
-  await expect(
-    page.getByText("Setup: seat: 3 · pad: 2", { exact: false }),
-  ).toBeVisible();
+  await page.getByText("Your session", { exact: true }).click();
+  await expect(page.locator("dialog .summary-entry").first()).toContainText(
+    "Chest press near mirrors",
+  );
   await page.getByRole("button", { name: "Done" }).click();
   await nav(page, "Nutrition");
   await page.getByLabel("Weight today (lb)").fill("136");
   await page.getByRole("button", { name: "Save weigh-in" }).click();
+  await page.getByText("Meal details", { exact: true }).click();
   await page.getByLabel("Food or meal (optional)").fill("Lunch");
   await page.getByLabel("Protein (g)", { exact: true }).fill("35");
   await page.getByLabel("Calories (optional)", { exact: true }).fill("600");
@@ -420,13 +430,13 @@ test("machine creation, program assignment, nutrition, theme and backups", async
   await page.getByLabel("Calorie target (optional)").fill("2400");
   await page.getByLabel("Target weight (lb, optional)").fill("145");
   await page.getByRole("button", { name: "Save goals", exact: true }).click();
-  await expect(page.getByText("Optional goal: 2400 kcal")).toBeVisible();
+  await expect(page.getByText("Goal · 2400 kcal")).toBeVisible();
   await page
     .getByRole("button", { name: "Skip detailed food tracking", exact: true })
     .click();
   await expect(page.getByRole("heading", { name: "Food log" })).toHaveCount(0);
   await page
-    .getByRole("button", { name: "Enable simple food tracking", exact: true })
+    .getByRole("button", { name: "Enable meal details", exact: true })
     .click();
   await nav(page, "Progress");
   await page.locator(".progress-details > summary").click();
@@ -565,14 +575,12 @@ test("accessible navigation and forms, cross-tab saves, custom program, archive 
   await page.getByLabel("Program name").fill("Quick session");
   await page.getByRole("button", { name: "Add", exact: true }).click();
   await page.getByRole("button", { name: "Save program", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Quick session", exact: true }),
-  ).toBeVisible();
-  const program = page.locator(".program-grid .card").filter({
-    has: page.getByRole("heading", { name: "Quick session", exact: true }),
-  });
+  const program = page
+    .locator(".week-plan .card")
+    .filter({ hasText: "Quick session" });
+  await program.locator(".program-toggle").click();
   await program.getByRole("button", { name: "Start this session" }).click();
-  await page.getByRole("button", { name: "Edit workout", exact: true }).click();
+  await editor(page);
   const workoutAccess = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
     .analyze();
@@ -626,7 +634,7 @@ test("manifest, narrow layouts, empty analytics, reduced motion and invalid inpu
     ).toBe(true);
   }
   await nav(page, "Progress");
-  await expect(page.getByText("No data yet").first()).toBeVisible();
+  await expect(page.getByText("No workouts yet").first()).toBeVisible();
   const manifest = await (
     await page.request.get("manifest.webmanifest")
   ).json();
