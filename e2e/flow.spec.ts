@@ -92,7 +92,14 @@ test("a failed set write preserves a decimal draft and retries once", async ({
   await expect(weight).toHaveValue("45.25");
   await button(p, "Retry set").click();
   await expect(p.getByRole("alert")).toHaveCount(0);
+  await expect(p.getByRole("heading", { name: "Rest" })).toBeVisible();
+  // The guide changes screens only after the IndexedDB transaction commits.
+  // Verify the recovered rest state and the subsequent skip independently.
+  await p.reload();
+  await expect(p.getByRole("heading", { name: "Rest" })).toBeVisible();
   await button(p, "Skip rest").click();
+  await expect(p.getByRole("heading", { name: "Set 2 of 4" })).toBeVisible();
+  await expect(weight).toHaveValue("45.25");
   await p.reload();
   await expect(weight).toHaveValue("45.25");
   await expect(p.getByLabel("Sets complete", { exact: true })).toHaveText(
